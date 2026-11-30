@@ -112,7 +112,7 @@ function ExperienceSection({
             {experience.heading}
           </h3>
           <p
-            className={`mt-7 max-w-xl text-base leading-relaxed ${lightSurface ? "text-ink/85" : "text-[var(--color-ivory)]/85"}`}
+            className={`mt-7 max-w-xl text-justify text-base leading-relaxed ${lightSurface ? "text-ink/85" : "text-[var(--color-ivory)]/85"}`}
           >
             {experience.description}
           </p>
@@ -130,21 +130,21 @@ function ExperienceSection({
               <a
                 key={link.href}
                 href={link.href}
-                className={`luxury-button-ghost px-5 py-3 ${lightSurface ? "text-ink" : "editorial-panel-button"}`}
+                className={`dining-button-pop luxury-button-ghost px-5 py-3 ${lightSurface ? "text-ink" : "editorial-panel-button"}`}
               >
                 {link.label}
               </a>
             ))}
             <a
               href={experience.phoneHref}
-              className="luxury-button luxury-button-hover inline-flex items-center gap-2 px-5 py-3"
+              className="dining-button-pop luxury-button luxury-button-hover inline-flex items-center gap-2 px-5 py-3"
             >
               <Phone className="size-4" />
               Call {experience.name}
             </a>
             <button
               onClick={onBook}
-              className={`text-link ${lightSurface ? "text-ink" : "text-[var(--color-ivory)]"}`}
+              className={`dining-button-pop text-link ${lightSurface ? "text-ink" : "text-[var(--color-ivory)]"}`}
             >
               Reserve now <ArrowUpRight className="ml-2 size-4" />
             </button>
@@ -210,20 +210,20 @@ export function Dining() {
               <h1 className="mt-5 max-w-3xl font-display text-[clamp(4rem,10vw,10rem)] leading-[0.78] text-[var(--color-ivory)]">
                 Good evenings <span className="italic text-gold">begin here.</span>
               </h1>
-              <p className="mt-8 max-w-lg text-base leading-relaxed text-[var(--color-ivory)]/85">
+              <p className="mt-8 max-w-lg text-justify text-base leading-relaxed text-[var(--color-ivory)]/85">
                 Discover three distinctive dining experiences, each with its own atmosphere,
                 character and culinary identity.
               </p>
               <div className="mt-8 flex flex-wrap gap-4">
                 <a
                   href="#vrindavan"
-                  className="luxury-button luxury-button-hover inline-flex items-center gap-2 px-6 py-3"
+                  className="dining-button-pop luxury-button luxury-button-hover inline-flex items-center gap-2 px-6 py-3"
                 >
                   Explore dining <ArrowDownRight className="size-4" />
                 </a>
                 <button
                   onClick={() => openBooking()}
-                  className="luxury-button-ghost editorial-panel-button px-6 py-3"
+                  className="dining-button-pop luxury-button-ghost editorial-panel-button px-6 py-3"
                 >
                   Reserve now
                 </button>
