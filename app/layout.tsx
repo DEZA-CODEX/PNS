@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import favicon from "@/assets/fav-icon.webp";
 import ClientExtras from "./client-extras";
+import { Analytics } from "@vercel/analytics/next";
 import "./../src/styles.css";
 
 const siteUrl = process.env["SITE_URL"] ?? "https://hotelpnsnakshatra.com";
@@ -57,6 +58,7 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
         />
         {children}
         <ClientExtras />
+        <Analytics />
       </body>
     </html>
   );
