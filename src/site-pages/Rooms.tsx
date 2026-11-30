@@ -43,8 +43,8 @@ function RoomStage({
   }, [activeIndex, activeImages.length]);
 
   return (
-    <div className="relative h-[min(75vw,42rem)] min-h-[22rem] w-full overflow-hidden [perspective:1200px] lg:sticky lg:top-28">
-      <div className="absolute inset-0 overflow-hidden rounded-full bg-[#051838]">
+    <div className="room-stage-spatial relative h-[min(75vw,42rem)] min-h-[22rem] w-full [perspective:1200px] lg:sticky lg:top-28">
+      <div className="room-stage-oval absolute inset-0 overflow-hidden rounded-full bg-[#051838]">
         {activeImage && failedImageId !== activeImage.id ? (
           <img
             key={activeImage.id}
@@ -216,14 +216,15 @@ export function Rooms() {
 
         <section className="mx-auto max-w-[1400px] px-6 py-28 lg:px-12 lg:py-40">
           <p className="eyebrow text-gold">Welcome to PNS Nakshatra</p>
-          <h2 className="mt-5 max-w-4xl font-display text-[clamp(3rem,7vw,6.5rem)] leading-[0.86] text-ink">
-            Luxury rooms designed <span className="italic text-gold">around your stay.</span>
+          <h2 className="mt-5 max-w-none font-display text-[clamp(1.6rem,7vw,6.5rem)] leading-[0.86] text-ink">
+            <span className="whitespace-nowrap">Luxury rooms designed</span>{" "}
+            <span className="italic text-gold">around your stay.</span>
           </h2>
-          <p className="mt-8 max-w-2xl text-base leading-relaxed text-muted-foreground">
+          <p className="mt-8 max-w-2xl text-justify text-base leading-relaxed text-muted-foreground">
             At Hotel PNS Nakshatra, we take pride in offering a diverse range of luxurious rooms in
             Vellore, thoughtfully designed to meet the needs of every traveler.
           </p>
-          <p className="mt-3 max-w-2xl text-sm leading-relaxed text-muted-foreground">
+          <p className="mt-3 max-w-2xl text-justify text-sm leading-relaxed text-muted-foreground">
             From thoughtfully designed premium rooms to expansive suites, each accommodation
             combines comfort, convenience and contemporary elegance.
           </p>
@@ -273,11 +274,11 @@ export function Rooms() {
                       <td key={room.id} className="px-4 py-4">
                         {hasAmenity(room, amenity) ? (
                           <Check
-                            className="size-4 text-gold"
+                            className="size-5 stroke-[2.75] text-emerald-700"
                             aria-label={`${room.name} includes ${amenity}`}
                           />
                         ) : (
-                          <span className="text-muted-foreground/50">—</span>
+                          <span className="text-lg font-semibold text-slate-600">—</span>
                         )}
                       </td>
                     ))}
