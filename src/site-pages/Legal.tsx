@@ -1,7 +1,7 @@
 const legalContent = {
   "/privacy-policy": {
     title: "Privacy Policy",
-    text: "Hotel PNS Nakshatra respects your privacy. Information shared through this website is used only to respond to enquiries, reservations and hospitality requests.",
+    text: "Hotel PNS Nakshatra respects your privacy. Information shared through this website is used only to respond to enquiries, reservations and hotel requests.",
   },
   "/terms-and-conditions": {
     title: "Terms and Conditions",
