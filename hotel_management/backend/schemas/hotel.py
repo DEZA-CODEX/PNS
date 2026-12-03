@@ -55,6 +55,12 @@ class PhysicalRoomPayload(StrictPayload):
     maintenance_notes: str = Field(default="", max_length=2000)
     is_active: bool = True
 
+    @model_validator(mode="after")
+    def validate_retired_state(self) -> PhysicalRoomPayload:
+        if self.operational_status == "retired" and self.is_active:
+            raise ValueError("A retired physical room cannot remain active in inventory.")
+        return self
+
 
 class PhysicalRoomPatch(StrictPayload):
     room_number: str | None = Field(default=None, min_length=1, max_length=30)
