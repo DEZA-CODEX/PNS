@@ -188,7 +188,7 @@ export function AboutUs() {
             <div className="about-story-copy space-y-5 text-lg text-muted-foreground">
               <p>
                 Hotel PNS Nakshatra is a contemporary 3-star luxury hotel situated in the vibrant
-                city of Vellore. Established with a vision to provide an unparalleled hospitality
+                city of Vellore. Established with a vision to provide an unparalleled hotel experience
                 experience, our journey began with a dream to create a haven of comfort and luxury
                 for travelers.
               </p>

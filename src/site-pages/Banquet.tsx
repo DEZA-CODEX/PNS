@@ -1,36 +1,26 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArrowDown, ArrowUpRight, CalendarDays, Cake, Heart, Sparkles, Users } from "lucide-react";
 import gsap from "gsap";
 import { Navbar } from "@/components/Navbar";
 import { Footer } from "@/sections/Footer";
 import { useReveal } from "@/hooks/useReveal";
 import eventsBanquet from "@/assets/events-banquet.jpg";
+import { apiFetch } from "@/lib/api-client";
 
-const halls = [
-  {
-    name: "Tamara",
-    number: "01",
-    description:
-      "An elegant setting for memorable celebrations, special occasions, and gatherings with the people who matter most.",
-    position: "center",
-  },
-  {
-    name: "Tavisha",
-    number: "02",
-    description:
-      "A welcoming venue designed to bring family, friends, and colleagues together for meaningful occasions and celebrations.",
-    position: "60% center",
-  },
-  {
-    name: "Titiksha",
-    number: "03",
-    description:
-      "A versatile space for private functions, social gatherings, and professional events, thoughtfully arranged around your occasion.",
-    position: "38% center",
-  },
-];
+type ManagedBanquetHall = {
+  id: string;
+  name: string;
+  description: string;
+  seating_capacity: number;
+  min_guests: number;
+  max_guests: number;
+  dimensions: string;
+  floor: string;
+  facilities: string[];
+  images: Array<{ id: string; url: string; altText: string; isPrimary: boolean }>;
+};
 
 const eventTypes = [
   [Heart, "Weddings & receptions"],
@@ -43,10 +33,29 @@ const eventTypes = [
 
 export function Banquet() {
   const root = useRef<HTMLElement>(null);
+  const [halls, setHalls] = useState<ManagedBanquetHall[]>([]);
+  const [hallsLoading, setHallsLoading] = useState(true);
+  const [hallsError, setHallsError] = useState<string | null>(null);
   const openEventEnquiry = () => {
     window.location.assign("/contact?enquiry=event");
   };
   useReveal(true);
+
+  useEffect(() => {
+    void apiFetch("/banquet")
+      .then(async (response) => {
+        if (!response.ok) {
+          const payload = await response.json();
+          throw new Error(payload.detail ?? "Banquet availability is temporarily unavailable.");
+        }
+        const payload = (await response.json()) as { halls?: ManagedBanquetHall[] };
+        setHalls(payload.halls ?? []);
+      })
+      .catch((reason: unknown) => {
+        setHallsError(reason instanceof Error ? reason.message : "Banquet halls could not be loaded.");
+      })
+      .finally(() => setHallsLoading(false));
+  }, []);
 
   useEffect(() => {
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
@@ -181,24 +190,30 @@ export function Banquet() {
               </p>
             </div>
             <div className="mt-14 grid gap-5 lg:grid-cols-3">
-              {halls.map((hall) => (
+              {hallsLoading ? (
+                <p className="text-sm text-[var(--color-ivory)]/70" role="status">Loading banquet halls...</p>
+              ) : hallsError ? (
+                <p className="text-sm text-red-200" role="alert">{hallsError}</p>
+              ) : halls.length === 0 ? (
+                <p className="text-sm text-[var(--color-ivory)]/70">No public banquet halls are currently available.</p>
+              ) : halls.map((hall, index) => (
                 <article
-                  key={hall.name}
+                  key={hall.id}
                   className="group overflow-hidden border border-gold/20 bg-[#0a2448] transition-transform duration-700 [transform:perspective(1200px)_rotateX(0deg)] hover:-translate-y-2 hover:[transform:perspective(1200px)_rotateX(2deg)]"
                   data-reveal
                 >
                   <div className="relative aspect-[4/3] overflow-hidden">
                     <img
-                      src={eventsBanquet.src}
+                      src={hall.images[0]?.url || eventsBanquet.src}
                       alt={`${hall.name} banquet hall setting`}
                       width={1200}
                       height={900}
                       loading="lazy"
                       className="size-full object-cover transition duration-1000 group-hover:scale-105"
-                      style={{ objectPosition: hall.position }}
+                      style={{ objectPosition: "center" }}
                     />
                     <span className="absolute left-5 top-5 font-display text-4xl text-[var(--color-ivory)]/85">
-                      {hall.number}
+                      {String(index + 1).padStart(2, "0")}
                     </span>
                     <div className="absolute inset-0 bg-gradient-to-t from-[#051838] via-transparent to-transparent opacity-80" />
                   </div>
@@ -209,6 +224,9 @@ export function Banquet() {
                     <div className="gold-rule my-5 w-12" />
                     <p className="min-h-20 text-sm leading-relaxed text-[var(--color-ivory)]/72">
                       {hall.description}
+                    </p>
+                    <p className="mt-4 text-xs uppercase tracking-[0.12em] text-gold">
+                      {hall.seating_capacity} seats · {hall.min_guests}-{hall.max_guests} guests
                     </p>
                     <a
                       href={`/contact?hall=${hall.name}`}
@@ -257,7 +275,7 @@ export function Banquet() {
               <p className="eyebrow text-gold">04 — Thoughtfully yours</p>
               <h2 className="mt-5 max-w-2xl font-display text-[clamp(3rem,7vw,6.5rem)] leading-[0.86] text-[var(--color-ivory)]">
                 Your occasion. <span className="italic text-gold">Your vision.</span> Our
-                hospitality.
+                hotel service.
               </h2>
               <div className="gold-rule mt-8 w-20" />
               <p className="mt-8 max-w-xl text-base leading-relaxed text-[var(--color-ivory)]/75">

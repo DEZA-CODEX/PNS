@@ -41,9 +41,11 @@ import { DiningImageManagement } from "@/admin/DiningImageManagement";
 import { RoomImageManagement } from "@/admin/RoomImageManagement";
 import { authService } from "@/admin/auth/services/authService";
 import type { AdminUser } from "@/lib/admin-types";
+import { HotelManagement } from "../../hotel_management/frontend/admin/HotelManagement";
 
 const navSections = [
   ["Dashboard", Home],
+  ["Hotel Management", BedDouble],
   ["Reservations", CalendarIcon],
   ["Rooms", BedDouble],
   ["Dining", Coffee],
@@ -166,7 +168,9 @@ export function AdminPanel({
           <nav className="flex gap-1 overflow-x-auto px-3 py-3 md:block md:space-y-1 md:overflow-visible md:px-4 md:py-6">
             {navSections
               .filter(([label]) =>
-                label === "Room Image Management"
+                label === "Hotel Management"
+                  ? permissions.some((permission) => permission.startsWith("rooms.") || permission.startsWith("banquet."))
+                  : label === "Room Image Management"
                   ? permissions.includes("room_images.read")
                   : label === "Dining Image Management"
                     ? permissions.includes("dining_images.read")
@@ -183,6 +187,7 @@ export function AdminPanel({
                   onClick={() => {
                     if (
                       label === "Dashboard" ||
+                      label === "Hotel Management" ||
                       label === "Room Image Management" ||
                       label === "Dining Image Management" ||
                       (label === "Background Jobs" && permissions.includes("jobs.read")) ||
@@ -244,6 +249,7 @@ export function AdminPanel({
             </div>
           </header>
 
+          {activeSection === "Hotel Management" ? <HotelManagement /> : null}
           {activeSection === "Room Image Management" ? <RoomImageManagement /> : null}
           {activeSection === "Dining Image Management" ? <DiningImageManagement /> : null}
           {activeSection === "Users and Groups" ? (

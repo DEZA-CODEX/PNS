@@ -12,6 +12,20 @@ import { comparisonAmenities, hasAmenity, roomCategories, type Room } from "@/da
 import { DEFAULT_ROOM_IMAGE_FIT, getRoomImageFit } from "@/data/roomImageFitConfig";
 import { useRoomImages } from "@/hooks/useRoomImages";
 import type { RoomImage } from "@/types/roomImages";
+import { apiFetch } from "@/lib/api-client";
+
+type ManagedRoomType = {
+  id: string;
+  name: string;
+  slug: string;
+  description: string;
+  max_adults: number;
+  max_children: number;
+  max_occupancy: number;
+  bed_configuration: string;
+  room_size_sqm: number | null;
+  images: Array<{ id: string; url: string; altText: string; isPrimary: boolean }>;
+};
 
 type DisplayRoom = Room & { image: string };
 
@@ -137,6 +151,9 @@ function RoomCard({ room, index, onBook }: { room: Room; index: number; onBook: 
 export function Rooms() {
   const [activeIndex, setActiveIndex] = useState(0);
   const [booking, setBooking] = useState(false);
+  const [managedRooms, setManagedRooms] = useState<ManagedRoomType[]>([]);
+  const [roomsLoading, setRoomsLoading] = useState(true);
+  const [roomsError, setRoomsError] = useState<string | null>(null);
   const [bookingDetails, setBookingDetails] = useState<BookingDetails>({
     roomTypes: [],
     checkIn: "",
@@ -157,6 +174,22 @@ export function Rooms() {
     if (details) setBookingDetails(details);
     setBooking(true);
   };
+
+  useEffect(() => {
+    void apiFetch("/rooms")
+      .then(async (response) => {
+        if (!response.ok) {
+          const payload = await response.json();
+          throw new Error(payload.detail ?? "Room availability is temporarily unavailable.");
+        }
+        const payload = (await response.json()) as { rooms?: ManagedRoomType[] };
+        setManagedRooms(payload.rooms ?? []);
+      })
+      .catch((reason: unknown) => {
+        setRoomsError(reason instanceof Error ? reason.message : "Rooms could not be loaded.");
+      })
+      .finally(() => setRoomsLoading(false));
+  }, []);
 
   useEffect(() => {
     const element = showcase.current;
@@ -241,8 +274,28 @@ export function Rooms() {
             <div ref={showcase} className="grid gap-8 lg:grid-cols-[0.88fr_1.12fr] lg:gap-16">
               <RoomStage rooms={displayRooms} activeIndex={activeIndex} images={images} />
               <div>
-                {roomCategories.map((room, index) => (
-                  <RoomCard key={room.id} room={room} index={index} onBook={() => openBooking()} />
+                {roomsLoading ? (
+                  <p className="py-16 text-sm text-white/70" role="status">Loading rooms...</p>
+                ) : roomsError ? (
+                  <p className="py-16 text-sm text-red-200" role="alert">{roomsError}</p>
+                ) : managedRooms.length === 0 ? (
+                  <p className="py-16 text-sm text-white/70">No public rooms are currently available.</p>
+                ) : managedRooms.map((room, index) => (
+                  <article key={room.id} className="border-t border-gold/40 py-12 text-white" data-room-index={index}>
+                    <p className="eyebrow text-gold">0{index + 1} / {String(managedRooms.length).padStart(2, "0")}</p>
+                    <h3 className="mt-4 font-display text-[clamp(3rem,7vw,6rem)] leading-none">{room.name}</h3>
+                    <p className="mt-5 max-w-xl text-sm leading-relaxed text-white/75">{room.description || "Hotel accommodation at PNS Nakshatra."}</p>
+                    <p className="mt-5 text-sm text-gold">
+                      Up to {room.max_occupancy} guests · {room.max_adults} adults · {room.max_children} children
+                    </p>
+                    {room.room_size_sqm ? <p className="mt-2 text-sm text-white/70">{room.room_size_sqm} sqm</p> : null}
+                    {room.images[0]?.url ? (
+                      <img src={room.images[0].url} alt={room.images[0].altText || room.name} className="mt-6 aspect-[16/10] w-full object-cover" />
+                    ) : null}
+                    <button type="button" onClick={() => openBooking()} className="luxury-button luxury-button-hover mt-7 px-5 py-3">
+                      Check availability
+                    </button>
+                  </article>
                 ))}
               </div>
             </div>
@@ -259,7 +312,7 @@ export function Rooms() {
               <thead>
                 <tr className="border-b border-border text-ink">
                   <th className="py-5 pr-6 font-normal">Comfort detail</th>
-                  {roomCategories.map((room) => (
+                  {managedRooms.map((room) => (
                     <th key={room.id} className="px-4 py-5 font-display text-xl font-normal">
                       {room.name}
                     </th>
@@ -270,16 +323,9 @@ export function Rooms() {
                 {comparisonAmenities.map((amenity) => (
                   <tr key={amenity} className="border-b border-border/70">
                     <th className="py-4 pr-6 font-normal text-muted-foreground">{amenity}</th>
-                    {roomCategories.map((room) => (
-                      <td key={room.id} className="px-4 py-4">
-                        {hasAmenity(room, amenity) ? (
-                          <Check
-                            className="size-5 stroke-[2.75] text-emerald-700"
-                            aria-label={`${room.name} includes ${amenity}`}
-                          />
-                        ) : (
-                          <span className="text-lg font-semibold text-slate-600">—</span>
-                        )}
+                    {managedRooms.map((room) => (
+                      <td key={room.id} className="px-4 py-4 text-center">
+                        {room.bed_configuration ? "Available" : "—"}
                       </td>
                     ))}
                   </tr>
@@ -297,7 +343,7 @@ export function Rooms() {
             </h2>
             <p className="mx-auto mt-7 max-w-xl text-base leading-relaxed text-white">
               Choose the accommodation that fits your journey and experience comfort, convenience
-              and refined hospitality at Hotel PNS Nakshatra.
+              and refined comfort at Hotel PNS Nakshatra.
             </p>
             <div className="mt-9 flex flex-wrap justify-center gap-4">
               <button
