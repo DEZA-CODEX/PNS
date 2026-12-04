@@ -1,7 +1,6 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import Lenis from "lenis";
 import { Navbar } from "@/components/Navbar";
 import { BookingPanel } from "@/components/BookingPanel";
 import { ContactPanel } from "@/components/ContactPanel";
@@ -39,17 +38,8 @@ export function Home({ contactOpen = false }: { contactOpen?: boolean }) {
   useEffect(() => {
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     const cleanup = root.current ? setupHomeAnimations(root.current) : undefined;
-    const lenis = new Lenis({ duration: 1.2, smoothWheel: true });
-    let raf = 0;
-    const loop = (time: number) => {
-      lenis.raf(time);
-      raf = requestAnimationFrame(loop);
-    };
-    raf = requestAnimationFrame(loop);
     return () => {
       cleanup?.();
-      cancelAnimationFrame(raf);
-      lenis.destroy();
     };
   }, []);
   return (

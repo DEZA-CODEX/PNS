@@ -47,9 +47,21 @@ export function Navbar({ onBook }: { onBook: () => void }) {
   const pathname = usePathname();
 
   useEffect(() => {
-    const onScroll = () => setSolid(window.scrollY > 80);
+    let rafId = 0;
+    const checkScroll = () => {
+      rafId = 0;
+      const next = window.scrollY > 80;
+      setSolid((current) => (current === next ? current : next));
+    };
+    const onScroll = () => {
+      if (!rafId) rafId = window.requestAnimationFrame(checkScroll);
+    };
+    checkScroll();
     window.addEventListener("scroll", onScroll, { passive: true });
-    return () => window.removeEventListener("scroll", onScroll);
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
   }, []);
 
   useEffect(() => {

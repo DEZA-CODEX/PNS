@@ -1,4 +1,6 @@
+import { useEffect } from "react";
 import type { BookingDetails } from "@/home/components/Booking/BookingWidget";
+import { pauseSmoothScroll, resumeSmoothScroll } from "@/components/SmoothScroll";
 import { useDialogAccessibility } from "@/hooks/useDialogAccessibility";
 import { ROOM_TYPE_LABELS } from "@/types/roomImages";
 
@@ -13,8 +15,15 @@ export function BookingPanel({
 }) {
   const dialogRef = useDialogAccessibility(open, onClose);
 
+  useEffect(() => {
+    if (!open) return;
+    pauseSmoothScroll();
+    return () => resumeSmoothScroll();
+  }, [open]);
+
   return (
     <div
+      data-lenis-prevent
       className={`fixed inset-0 z-[80] transition-opacity duration-500 ${
         open ? "opacity-100" : "pointer-events-none opacity-0"
       }`}

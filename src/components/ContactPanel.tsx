@@ -1,13 +1,21 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Instagram, MapPin, Phone, X } from "lucide-react";
+import { pauseSmoothScroll, resumeSmoothScroll } from "@/components/SmoothScroll";
 import { useDialogAccessibility } from "@/hooks/useDialogAccessibility";
 
 export function ContactPanel({ open, onClose }: { open: boolean; onClose: () => void }) {
   const dialogRef = useDialogAccessibility(open, onClose);
   const [mapLoaded, setMapLoaded] = useState(false);
 
+  useEffect(() => {
+    if (!open) return;
+    pauseSmoothScroll();
+    return () => resumeSmoothScroll();
+  }, [open]);
+
   return (
     <div
+      data-lenis-prevent
       className={`fixed inset-0 z-[85] transition-opacity duration-500 ${
         open ? "opacity-100" : "pointer-events-none opacity-0"
       }`}

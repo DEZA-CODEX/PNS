@@ -161,9 +161,12 @@ export function Rooms() {
   useEffect(() => {
     const element = showcase.current;
     if (!element) return;
+    const cards = [...element.querySelectorAll<HTMLElement>("[data-room-index]")];
+    if (cards.length === 0) return;
+
+    let rafId = 0;
     const updateActive = () => {
-      const cards = [...element.querySelectorAll<HTMLElement>("[data-room-index]")];
-      if (cards.length === 0) return;
+      rafId = 0;
       const midpoint = window.innerHeight * 0.48;
       let nearest = 0;
       let nearestDistance = Number.POSITIVE_INFINITY;
@@ -174,11 +177,17 @@ export function Rooms() {
           nearestDistance = distance;
         }
       });
-      setActiveIndex(nearest);
+      setActiveIndex((current) => (current === nearest ? current : nearest));
+    };
+    const onScroll = () => {
+      if (!rafId) rafId = window.requestAnimationFrame(updateActive);
     };
     updateActive();
-    window.addEventListener("scroll", updateActive, { passive: true });
-    return () => window.removeEventListener("scroll", updateActive);
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
   }, []);
 
   return (

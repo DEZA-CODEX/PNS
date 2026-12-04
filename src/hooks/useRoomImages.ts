@@ -14,14 +14,19 @@ export function useRoomImageLibrary(apiEndpoint = "/images/rooms") {
 
   useEffect(() => {
     let mounted = true;
+    let lastSignature = "";
     const load = () => {
       void roomImageRepository
         .listImages(apiEndpoint)
         .then((result) => {
           if (!mounted) return;
-          setImages(result.images);
-          setWarnings(result.warnings);
-          setError(null);
+          const signature = JSON.stringify([result.images, result.warnings]);
+          if (signature !== lastSignature) {
+            lastSignature = signature;
+            setImages(result.images);
+            setWarnings(result.warnings);
+          }
+          setError((current) => (current === null ? current : null));
         })
         .catch((reason: unknown) => {
           if (!mounted) return;
@@ -30,7 +35,9 @@ export function useRoomImageLibrary(apiEndpoint = "/images/rooms") {
     };
 
     load();
-    const intervalId = window.setInterval(load, 15000);
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === "visible") load();
+    }, 60_000);
     const unsubscribe = roomImageRepository.subscribe(load);
     const onManagedImagesChanged = (event: Event) => {
       const collection = (event as CustomEvent<{ collection?: string }>).detail?.collection;
@@ -39,13 +46,17 @@ export function useRoomImageLibrary(apiEndpoint = "/images/rooms") {
           apiEndpoint === "/images/homepage"
             ? refreshHomepageImages()
             : refreshSectionImages("room")
-        ).then(() => load());
+        )
+          .catch(() => undefined)
+          .then(() => load());
       }
     };
     const onFocus = () => {
       void (
         apiEndpoint === "/images/homepage" ? refreshHomepageImages() : refreshSectionImages("room")
-      ).then(() => load());
+      )
+        .catch(() => undefined)
+        .then(() => load());
     };
     window.addEventListener("pns-managed-images-changed", onManagedImagesChanged);
     window.addEventListener("focus", onFocus);
