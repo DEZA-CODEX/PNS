@@ -4,7 +4,6 @@ import { useEffect, useState } from "react";
 import { usePathname } from "next/navigation";
 import logo from "@/assets/pns logo.png";
 import logoWebp from "@/assets/pns-logo.webp";
-import { roomCategories } from "@/data/rooms";
 
 const links = [
   { label: "Home", href: "/" },
@@ -28,16 +27,20 @@ const diningLinks = [
   { label: "Clinq", href: "/dining#clinq", description: "Casual bar & lounge" },
 ];
 
-const roomLinks = roomCategories.map((room) => ({
-  label: room.name,
-  href: "/rooms#rooms",
-  description: room.category,
-}));
+const roomLinks = [
+  {
+    label: "Explore room types",
+    href: "/rooms#rooms",
+    description: "Browse rooms and check availability",
+  },
+];
 
 const banquetLinks = [
-  { label: "Tamara", href: "/banquet#halls", description: "Grand celebrations" },
-  { label: "Tavisha", href: "/banquet#halls", description: "Gather beautifully" },
-  { label: "Titiksha", href: "/banquet#halls", description: "Meet and connect" },
+  {
+    label: "Explore banquet halls",
+    href: "/banquet#halls",
+    description: "Browse halls and event packages",
+  },
 ];
 
 export function Navbar({ onBook }: { onBook: () => void }) {
@@ -47,9 +50,21 @@ export function Navbar({ onBook }: { onBook: () => void }) {
   const pathname = usePathname();
 
   useEffect(() => {
-    const onScroll = () => setSolid(window.scrollY > 80);
+    let rafId = 0;
+    const checkScroll = () => {
+      rafId = 0;
+      const next = window.scrollY > 80;
+      setSolid((current) => (current === next ? current : next));
+    };
+    const onScroll = () => {
+      if (!rafId) rafId = window.requestAnimationFrame(checkScroll);
+    };
+    checkScroll();
     window.addEventListener("scroll", onScroll, { passive: true });
-    return () => window.removeEventListener("scroll", onScroll);
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
   }, []);
 
   useEffect(() => {

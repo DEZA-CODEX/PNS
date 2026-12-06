@@ -183,19 +183,35 @@ export function Dining() {
   };
 
   useEffect(() => {
+    const sections = diningExperiences.map((experience) => ({
+      id: experience.id,
+      element: document.getElementById(experience.id),
+    }));
+    let rafId = 0;
     const updateSelected = () => {
-      const visible = diningExperiences
-        .map((experience) => ({
-          id: experience.id,
-          top: Math.abs(
-            document.getElementById(experience.id)?.getBoundingClientRect().top ?? Infinity,
-          ),
-        }))
-        .sort((a, b) => a.top - b.top)[0];
-      if (visible) setSelectedId(visible.id);
+      rafId = 0;
+      let bestId = sections[0]?.id;
+      let bestDistance = Infinity;
+      for (const section of sections) {
+        const top = Math.abs(section.element?.getBoundingClientRect().top ?? Infinity);
+        if (top < bestDistance) {
+          bestDistance = top;
+          bestId = section.id;
+        }
+      }
+      if (bestId) {
+        const nextId = bestId;
+        setSelectedId((current) => (current === nextId ? current : nextId));
+      }
     };
-    window.addEventListener("scroll", updateSelected, { passive: true });
-    return () => window.removeEventListener("scroll", updateSelected);
+    const onScroll = () => {
+      if (!rafId) rafId = window.requestAnimationFrame(updateSelected);
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
   }, []);
 
   return (

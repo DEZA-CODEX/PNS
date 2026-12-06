@@ -123,6 +123,10 @@ def _process_image(data: bytes, filename: str) -> tuple[bytes, str, bool]:
         ) from error
 
 
+def process_image_upload(data: bytes, filename: str) -> tuple[bytes, str, bool]:
+    return _process_image(data, filename)
+
+
 async def list_images(
     db: AsyncSession, collection: str, category: str, display_location: str | None = None
 ) -> tuple[list[dict], list[str]]:

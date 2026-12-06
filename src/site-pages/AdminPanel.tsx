@@ -169,16 +169,19 @@ export function AdminPanel({
             {navSections
               .filter(([label]) =>
                 label === "Hotel Management"
-                  ? permissions.some((permission) => permission.startsWith("rooms.") || permission.startsWith("banquet."))
+                  ? permissions.some(
+                      (permission) =>
+                        permission.startsWith("rooms.") || permission.startsWith("banquet."),
+                    )
                   : label === "Room Image Management"
-                  ? permissions.includes("room_images.read")
-                  : label === "Dining Image Management"
-                    ? permissions.includes("dining_images.read")
-                    : label === "Users and Groups"
-                      ? permissions.includes("users.read") || permissions.includes("groups.read")
-                      : label === "Background Jobs"
-                        ? permissions.includes("jobs.read")
-                        : true,
+                    ? permissions.includes("room_images.read")
+                    : label === "Dining Image Management"
+                      ? permissions.includes("dining_images.read")
+                      : label === "Users and Groups"
+                        ? permissions.includes("users.read") || permissions.includes("groups.read")
+                        : label === "Background Jobs"
+                          ? permissions.includes("jobs.read")
+                          : true,
               )
               .map(([label, Icon]) => (
                 <button
@@ -249,7 +252,9 @@ export function AdminPanel({
             </div>
           </header>
 
-          {activeSection === "Hotel Management" ? <HotelManagement /> : null}
+          {activeSection === "Hotel Management" ? (
+            <HotelManagement permissions={permissions} />
+          ) : null}
           {activeSection === "Room Image Management" ? <RoomImageManagement /> : null}
           {activeSection === "Dining Image Management" ? <DiningImageManagement /> : null}
           {activeSection === "Users and Groups" ? (

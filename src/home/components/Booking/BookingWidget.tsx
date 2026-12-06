@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   BedDouble,
   BriefcaseBusiness,
@@ -12,10 +12,11 @@ import {
   UserRound,
 } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { ROOM_TYPE_LABELS, ROOM_TYPES, type RoomType } from "@/types/roomImages";
+import { apiFetch } from "@/lib/api-client";
+import type { PublicRoomType } from "../../../../hotel_management/frontend/types/public";
 
 export type BookingDetails = {
-  roomTypes: RoomType[];
+  roomTypes: string[];
   checkIn: string;
   checkOut: string;
   adults: number;
@@ -46,9 +47,35 @@ export function BookingWidget({
   showHeading?: boolean;
 }) {
   const [details, setDetails] = useState(initialBookingDetails);
+  const [rooms, setRooms] = useState<PublicRoomType[]>([]);
+  const [roomsLoading, setRoomsLoading] = useState(true);
+  const [roomsError, setRoomsError] = useState<string | null>(null);
   const [occupancyOpen, setOccupancyOpen] = useState(false);
   const [roomTypeOpen, setRoomTypeOpen] = useState(false);
   const [roomTypeError, setRoomTypeError] = useState(false);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void apiFetch("/hotel/public/rooms", { signal: controller.signal })
+      .then(async (response) => {
+        const payload = (await response.json().catch(() => ({}))) as {
+          detail?: string;
+          rooms?: PublicRoomType[];
+        };
+        if (!response.ok) {
+          throw new Error(payload.detail ?? "Room types could not be loaded.");
+        }
+        setRooms(payload.rooms ?? []);
+      })
+      .catch((reason: unknown) => {
+        if (controller.signal.aborted) return;
+        setRoomsError(reason instanceof Error ? reason.message : "Room types could not be loaded.");
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setRoomsLoading(false);
+      });
+    return () => controller.abort();
+  }, []);
 
   const updateDetails = <K extends keyof BookingDetails>(field: K, value: BookingDetails[K]) => {
     setDetails((current) => ({ ...current, [field]: value }));
@@ -64,7 +91,7 @@ export function BookingWidget({
     }));
   };
 
-  const toggleRoomType = (roomType: RoomType) => {
+  const toggleRoomType = (roomType: string) => {
     setDetails((current) => ({
       ...current,
       roomTypes: current.roomTypes.includes(roomType)
@@ -75,7 +102,7 @@ export function BookingWidget({
   };
 
   const roomTypeSummary = details.roomTypes
-    .map((roomType) => ROOM_TYPE_LABELS[roomType])
+    .map((roomType) => rooms.find((room) => room.slug === roomType)?.name ?? roomType)
     .join(", ");
   const occupancySummary = `${details.adults} ${details.adults === 1 ? "adult" : "adults"} · ${details.children} ${details.children === 1 ? "child" : "children"} · ${details.rooms} ${details.rooms === 1 ? "room" : "rooms"}`;
 
@@ -135,22 +162,34 @@ export function BookingWidget({
         >
           <fieldset className="space-y-3">
             <legend className="eyebrow mb-3">Choose room types</legend>
-            {ROOM_TYPES.map((roomType) => (
-              <label
-                key={roomType}
-                className="flex cursor-pointer items-center gap-3 rounded-md px-2 py-1.5 text-sm text-navy hover:bg-gold/10"
-              >
-                <input
-                  type="checkbox"
-                  name="roomTypes"
-                  value={roomType}
-                  checked={details.roomTypes.includes(roomType)}
-                  onChange={() => toggleRoomType(roomType)}
-                  className="size-4 accent-gold"
-                />
-                {ROOM_TYPE_LABELS[roomType]}
-              </label>
-            ))}
+            {roomsLoading ? (
+              <p role="status" className="text-sm text-muted-foreground">
+                Loading room types...
+              </p>
+            ) : roomsError ? (
+              <p role="alert" className="text-sm text-red-700">
+                {roomsError}
+              </p>
+            ) : rooms.length === 0 ? (
+              <p className="text-sm text-muted-foreground">No public room types are available.</p>
+            ) : (
+              rooms.map((room) => (
+                <label
+                  key={room.id}
+                  className="flex cursor-pointer items-center gap-3 rounded-md px-2 py-1.5 text-sm text-navy hover:bg-gold/10"
+                >
+                  <input
+                    type="checkbox"
+                    name="roomTypes"
+                    value={room.slug}
+                    checked={details.roomTypes.includes(room.slug)}
+                    onChange={() => toggleRoomType(room.slug)}
+                    className="size-4 accent-gold"
+                  />
+                  {room.name}
+                </label>
+              ))
+            )}
           </fieldset>
         </PopoverContent>
       </Popover>
@@ -314,6 +353,7 @@ export function BookingWidget({
 
       <button
         type="submit"
+        disabled={roomsLoading || rooms.length === 0 || Boolean(roomsError)}
         className="luxury-button luxury-button-hover w-full px-5 py-3 md:w-auto md:self-stretch"
       >
         Book now

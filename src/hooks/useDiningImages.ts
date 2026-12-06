@@ -28,13 +28,18 @@ export function useDiningImageLibrary(apiEndpoint = "/images/dining") {
 
   useEffect(() => {
     let mounted = true;
+    let lastSignature = "";
     const load = () => {
       void diningImageRepository
         .listImages(apiEndpoint)
         .then((loaded) => {
           if (!mounted) return;
-          setResult(loaded);
-          setError(null);
+          const signature = JSON.stringify([loaded.images, loaded.warnings, loaded.displayCounts]);
+          if (signature !== lastSignature) {
+            lastSignature = signature;
+            setResult(loaded);
+          }
+          setError((current) => (current === null ? current : null));
         })
         .catch((reason: unknown) => {
           if (mounted) {
@@ -45,7 +50,9 @@ export function useDiningImageLibrary(apiEndpoint = "/images/dining") {
         });
     };
     load();
-    const intervalId = window.setInterval(load, 15000);
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === "visible") load();
+    }, 60_000);
     const unsubscribe = diningImageRepository.subscribe(load);
     const onManagedImagesChanged = (event: Event) => {
       const collection = (event as CustomEvent<{ collection?: string }>).detail?.collection;
@@ -54,7 +61,9 @@ export function useDiningImageLibrary(apiEndpoint = "/images/dining") {
           apiEndpoint === "/images/homepage"
             ? refreshHomepageImages()
             : refreshSectionImages("dining")
-        ).then(() => load());
+        )
+          .catch(() => undefined)
+          .then(() => load());
       }
     };
     const onFocus = () => {
@@ -62,7 +71,9 @@ export function useDiningImageLibrary(apiEndpoint = "/images/dining") {
         apiEndpoint === "/images/homepage"
           ? refreshHomepageImages()
           : refreshSectionImages("dining")
-      ).then(() => load());
+      )
+        .catch(() => undefined)
+        .then(() => load());
     };
     window.addEventListener("pns-managed-images-changed", onManagedImagesChanged);
     window.addEventListener("focus", onFocus);

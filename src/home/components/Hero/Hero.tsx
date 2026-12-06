@@ -49,15 +49,32 @@ export function Hero({
   }, [ready]);
 
   useEffect(() => {
+    const section = root.current;
     const el = image.current;
-    if (!el || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    if (!section || !el || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+
+    const rotateXTo = gsap.quickTo(el, "rotationX", { duration: 0.7, ease: "power2.out" });
+    const rotateYTo = gsap.quickTo(el, "rotationY", { duration: 0.7, ease: "power2.out" });
+    let isVisible = true;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        isVisible = entries[0]?.isIntersecting ?? false;
+      },
+      { threshold: 0 },
+    );
+    observer.observe(section);
+
     const onMove = (e: PointerEvent) => {
-      const rx = (e.clientY / window.innerHeight - 0.5) * -8;
-      const ry = (e.clientX / window.innerWidth - 0.5) * 10;
-      gsap.to(el, { rotateX: rx, rotateY: ry, duration: 0.9, ease: "power2.out" });
+      if (!isVisible || e.pointerType !== "mouse") return;
+      rotateXTo((e.clientY / window.innerHeight - 0.5) * -7);
+      rotateYTo((e.clientX / window.innerWidth - 0.5) * 9);
     };
-    window.addEventListener("pointermove", onMove);
-    return () => window.removeEventListener("pointermove", onMove);
+    window.addEventListener("pointermove", onMove, { passive: true });
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("pointermove", onMove);
+    };
   }, []);
 
   return (
