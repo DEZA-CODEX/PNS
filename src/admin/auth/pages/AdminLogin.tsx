@@ -11,6 +11,7 @@ import { AuthMessage } from "../components/AuthMessage";
 import { PasswordInput } from "../components/PasswordInput";
 import { authService, isValidEmail } from "../services/authService";
 import type { LoginFormData } from "../types";
+import { ApiConfigurationError } from "@/lib/api-client";
 
 const initialForm: LoginFormData = {
   email: "",
@@ -60,18 +61,34 @@ export function AdminLogin() {
     setIsLoading(true);
     setSubmitMessage(null);
 
-    const result = await authService.login(form);
-    setIsLoading(false);
+    try {
+      const result = await authService.login(form);
+      if (!result.success) {
+        setSubmitTone("error");
+        setSubmitMessage(result.message ?? "Invalid email or password.");
+        return;
+      }
 
-    if (!result.success) {
+      setSubmitTone("success");
+      setSubmitMessage("Signed in successfully.");
+      window.location.assign("/admin");
+    } catch (error) {
       setSubmitTone("error");
-      setSubmitMessage(result.message ?? "Invalid email or password.");
-      return;
+      if (error instanceof ApiConfigurationError) {
+        setSubmitMessage(error.message);
+      } else if (
+        error instanceof TypeError ||
+        (error instanceof Error && error.name === "TimeoutError")
+      ) {
+        setSubmitMessage(
+          "Unable to reach the sign-in service. Check the frontend API URL, backend availability, and backend CORS settings, then try again.",
+        );
+      } else {
+        setSubmitMessage("Sign-in could not be completed. Please try again.");
+      }
+    } finally {
+      setIsLoading(false);
     }
-
-    setSubmitTone("success");
-    setSubmitMessage("Signed in successfully.");
-    window.location.assign("/admin");
   };
 
   return (
