@@ -5,6 +5,7 @@ import type { BookingDetails } from "@/home/components/Booking/BookingWidget";
 import { apiFetch } from "@/lib/api-client";
 import { RoomReservationPanel } from "../../hotel_management/frontend/public/RoomReservationPanel";
 import type { PublicRoomType } from "../../hotel_management/frontend/types/public";
+import { pauseSmoothScroll, resumeSmoothScroll } from "@/components/SmoothScroll";
 
 export function BookingPanel({
   open,
@@ -43,6 +44,12 @@ export function BookingPanel({
       });
     return () => controller.abort();
   }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    pauseSmoothScroll();
+    return () => resumeSmoothScroll();
+  }, [open]);
 
   return (
     <RoomReservationPanel

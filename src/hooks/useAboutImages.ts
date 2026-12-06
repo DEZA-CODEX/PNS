@@ -19,13 +19,18 @@ export function useAboutImages() {
 
   useEffect(() => {
     let mounted = true;
+    let lastSignature = "";
     const load = () => {
       void diningImageRepository
         .listAboutImages()
         .then((loaded) => {
           if (!mounted) return;
-          setResult(loaded);
-          setError(null);
+          const signature = JSON.stringify([loaded.images, loaded.warnings]);
+          if (signature !== lastSignature) {
+            lastSignature = signature;
+            setResult(loaded);
+          }
+          setError((current) => (current === null ? current : null));
         })
         .catch((reason: unknown) => {
           if (mounted) {
@@ -37,7 +42,9 @@ export function useAboutImages() {
     };
 
     load();
-    const intervalId = window.setInterval(load, 15000);
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === "visible") load();
+    }, 60_000);
     const unsubscribe = diningImageRepository.subscribe(load);
     const onManagedImagesChanged = (event: Event) => {
       const collection = (event as CustomEvent<{ collection?: string }>).detail?.collection;

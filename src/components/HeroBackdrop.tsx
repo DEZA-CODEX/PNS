@@ -11,31 +11,50 @@ export function HeroBackdrop() {
   const root = useRef<HTMLDivElement>(null);
   const layer = useRef<HTMLDivElement>(null);
   const [active, setActive] = useState(0);
+  const [inView, setInView] = useState(true);
 
   useEffect(() => {
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches || slides.length < 2) {
+    const section = root.current;
+    if (!section) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        setInView(entries[0]?.isIntersecting ?? false);
+      },
+      { threshold: 0 },
+    );
+    observer.observe(section);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (
+      !inView ||
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches ||
+      slides.length < 2
+    ) {
       return;
     }
     const id = window.setInterval(() => {
       setActive((index) => (index + 1) % slides.length);
     }, 6000);
     return () => window.clearInterval(id);
-  }, [slides.length]);
+  }, [inView, slides.length]);
 
   useEffect(() => {
     const el = layer.current;
-    if (!el || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    if (!el || !inView || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const xTo = gsap.quickTo(el, "x", { duration: 1.1, ease: "power2.out" });
+    const yTo = gsap.quickTo(el, "y", { duration: 1.1, ease: "power2.out" });
     const onMove = (e: PointerEvent) => {
-      gsap.to(el, {
-        x: (e.clientX / window.innerWidth - 0.5) * -34,
-        y: (e.clientY / window.innerHeight - 0.5) * -22,
-        duration: 1.4,
-        ease: "power2.out",
-      });
+      if (e.pointerType !== "mouse") return;
+      xTo((e.clientX / window.innerWidth - 0.5) * -28);
+      yTo((e.clientY / window.innerHeight - 0.5) * -18);
     };
-    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointermove", onMove, { passive: true });
     return () => window.removeEventListener("pointermove", onMove);
-  }, []);
+  }, [inView]);
+
+  const safeActive = slides.length > 0 ? active % slides.length : 0;
 
   return (
     <div ref={root} className="absolute inset-0 overflow-hidden">
@@ -47,8 +66,13 @@ export function HeroBackdrop() {
             alt=""
             loading={i === 0 ? "eager" : "lazy"}
             fetchPriority={i === 0 ? "high" : "auto"}
-            className={`absolute inset-0 size-full object-cover transition-opacity duration-[2200ms] ease-out ${
-              i === active ? "opacity-100 animate-ken-burns" : "opacity-0"
+            decoding="async"
+            className={`absolute inset-0 size-full object-cover transition-opacity duration-[1800ms] ease-out ${
+              i === safeActive
+                ? inView
+                  ? "opacity-100 animate-ken-burns"
+                  : "opacity-100"
+                : "opacity-0"
             }`}
           />
         ))}
@@ -56,7 +80,7 @@ export function HeroBackdrop() {
 
       <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-ink/70 via-ink/35 to-ink/10" />
       <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-ink/55 via-transparent to-transparent" />
-      <div className="pointer-events-none absolute inset-0 animate-light-sweep" />
+      {inView ? <div className="pointer-events-none absolute inset-0 animate-light-sweep" /> : null}
     </div>
   );
 }
