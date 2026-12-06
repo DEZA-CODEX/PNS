@@ -17,6 +17,8 @@ export type AdminPermission =
   | "groups.delete"
   | "groups.members.manage"
   | "groups.permissions.manage"
+  | "jobs.read"
+  | "jobs.create"
   | "audit.read";
 
 export type AdminUserStatus = "active" | "disabled";

@@ -5,6 +5,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, field_validator
 
+from app.core.security import MAX_PASSWORD_BYTES
+
 
 class AddUserRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -30,7 +32,7 @@ class AddUserRequest(BaseModel):
         value = value.strip().lower()
         if not value:
             raise ValueError("Email is required.")
-        if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", value):
+        if len(value) > 254 or not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", value):
             raise ValueError("Enter a valid email address.")
         return value
 
@@ -41,6 +43,6 @@ class AddUserRequest(BaseModel):
             raise ValueError("Password is required.")
         if len(value) < 8:
             raise ValueError("Password must be at least 8 characters.")
-        if len(value.encode("utf-8")) > 4096:
-            raise ValueError("Password must be 4096 bytes or fewer.")
+        if len(value.encode("utf-8")) > MAX_PASSWORD_BYTES:
+            raise ValueError(f"Password must be {MAX_PASSWORD_BYTES} bytes or fewer.")
         return value

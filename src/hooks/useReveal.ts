@@ -3,7 +3,7 @@ import gsap from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
 
 /** Animates every [data-reveal] element inside the page as it scrolls into view. */
-export function useReveal(ready: boolean) {
+export function useReveal(ready: boolean, refreshKey?: string | number) {
   useEffect(() => {
     if (!ready || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     gsap.registerPlugin(ScrollTrigger);
@@ -33,6 +33,7 @@ export function useReveal(ready: boolean) {
       });
     });
 
+    ScrollTrigger.refresh();
     return () => ctx.revert();
-  }, [ready]);
+  }, [ready, refreshKey]);
 }

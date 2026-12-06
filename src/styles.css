@@ -1,5 +1,7 @@
 @import "tailwindcss" source(none);
 @source "../src";
+@source "../app";
+@source "../hotel_management/frontend";
 @import "tw-animate-css";
 @import "../public/colours/palette.css";
 
@@ -47,11 +49,12 @@
   --color-ring: var(--ring);
   --color-gold: var(--gold);
   --color-cream: var(--cream);
+  --color-navy: #051838;
   --color-sand: var(--sand);
   --color-ink: var(--ink);
-  --font-display: "Moglan", "Cormorant Garamond", ui-serif, Georgia, serif;
-  --font-wordmark: "Moglan", "Cormorant Garamond", ui-serif, Georgia, serif;
-  --font-sans: "Manrope", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Moglan", var(--font-cormorant), "Cormorant Garamond", ui-serif, Georgia, serif;
+  --font-wordmark: "Moglan", var(--font-cormorant), "Cormorant Garamond", ui-serif, Georgia, serif;
+  --font-sans: var(--font-manrope), "Manrope", ui-sans-serif, system-ui, sans-serif;
 }
 
 :root {
@@ -141,28 +144,12 @@
     line-height: 1.6;
   }
 
-  .dark-surface .text-cream,
-  .bg-ink .text-cream {
-    color: var(--color-cream);
-  }
-
-  .dark-surface .eyebrow,
-  .dark-surface .text-muted-foreground,
-  .dark-surface .text-ink,
   .dark-surface p,
   .dark-surface li,
   .dark-surface span,
   .dark-surface td,
-  .dark-surface th,
-  .bg-ink .eyebrow,
-  .bg-ink .text-muted-foreground,
-  .bg-ink .text-ink {
+  .dark-surface th {
     color: var(--color-ivory);
-  }
-
-  .dark-surface .text-muted-foreground,
-  .bg-ink .text-muted-foreground {
-    opacity: 0.82;
   }
 
   .readable-content p:not(.eyebrow),
@@ -216,6 +203,27 @@
   background: color-mix(in oklab, var(--background) 95%, transparent);
   backdrop-filter: blur(10px);
   border: 1px solid color-mix(in oklab, var(--gold) 30%, transparent);
+}
+
+@layer utilities {
+  .dark-surface .text-cream,
+  .bg-ink .text-cream {
+    color: var(--color-cream-light);
+  }
+
+  .dark-surface .eyebrow:not(.text-gold),
+  .dark-surface .text-muted-foreground,
+  .dark-surface .text-ink,
+  .bg-ink .eyebrow:not(.text-gold),
+  .bg-ink .text-muted-foreground,
+  .bg-ink .text-ink {
+    color: var(--color-ivory);
+  }
+
+  .dark-surface .text-muted-foreground,
+  .bg-ink .text-muted-foreground {
+    opacity: 0.82;
+  }
 }
 
 .booking-bar input,

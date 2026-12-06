@@ -19,6 +19,9 @@ type ImageManagementControlsProps = {
   collection: "room" | "dining";
   category: string;
   categoryLabel: string;
+  canUpload?: boolean;
+  canAddUrl?: boolean;
+  canDelete?: boolean;
 };
 
 function notifyManagedImagesChanged(collection: "room" | "dining") {
@@ -58,12 +61,16 @@ export function ImageManagementControls({
   collection,
   category,
   categoryLabel,
+  canUpload = true,
+  canAddUrl = true,
+  canDelete = true,
 }: ImageManagementControlsProps) {
   const [images, setImages] = useState<ManagedImageRecord[]>([]);
   const [failedImages, setFailedImages] = useState<Set<string>>(() => new Set());
   const [url, setUrl] = useState("");
   const [files, setFiles] = useState<File[]>([]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const loadControllerRef = useRef<AbortController | null>(null);
   const uploadControllerRef = useRef<AbortController | null>(null);
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const [uploadProgress, setUploadProgress] = useState<{
@@ -81,6 +88,23 @@ export function ImageManagementControls({
 
   const endpoint = `/admin/${collection}-images`;
   const previewFile = files[0] ?? null;
+  const canUpdatePlacement = canUpload || canAddUrl;
+  const placementOptions = useMemo(
+    () =>
+      collection === "room"
+        ? [
+            ["homepage", "Homepage"],
+            ["room_listing", "Room listing"],
+            ["room_detail", "Room detail"],
+            ["gallery", "Gallery"],
+          ]
+        : [
+            ["homepage", "Homepage"],
+            ["dining_section", "Dining section"],
+            ["gallery", "Gallery"],
+          ],
+    [collection],
+  );
 
   useEffect(() => {
     const canvas = previewCanvasRef.current;
@@ -90,17 +114,23 @@ export function ImageManagementControls({
     context.clearRect(0, 0, canvas.width, canvas.height);
     if (!previewFile) return;
     let cancelled = false;
-    void createImageBitmap(previewFile).then((bitmap) => {
-      if (cancelled) {
+    void createImageBitmap(previewFile)
+      .then((bitmap) => {
+        if (cancelled) {
+          bitmap.close();
+          return;
+        }
+        const scale = Math.min(176 / bitmap.width, 112 / bitmap.height);
+        canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+        canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+        context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
         bitmap.close();
-        return;
-      }
-      const scale = Math.min(176 / bitmap.width, 112 / bitmap.height);
-      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
-      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-      context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-      bitmap.close();
-    });
+      })
+      .catch(() => {
+        if (!cancelled) {
+          context.clearRect(0, 0, canvas.width, canvas.height);
+        }
+      });
     return () => {
       cancelled = true;
     };
@@ -109,27 +139,41 @@ export function ImageManagementControls({
   const requestHeaders = useMemo(() => ({}), []);
 
   const loadImages = useCallback(async () => {
+    loadControllerRef.current?.abort();
+    const controller = new AbortController();
+    loadControllerRef.current = controller;
     setLoading(true);
     setError(null);
     try {
       const response = await apiFetch(`${endpoint}?type=${encodeURIComponent(category)}`, {
         headers: requestHeaders,
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]),
       });
-      const body = (await response.json()) as {
+      const body = (await response.json().catch(() => ({}))) as {
         images?: ManagedImageRecord[];
+        detail?: string;
         error?: { message?: string };
       };
-      if (!response.ok) throw new Error(body.error?.message ?? "Images could not be loaded.");
+      if (!response.ok) {
+        throw new Error(body.error?.message ?? body.detail ?? "Images could not be loaded.");
+      }
+      if (controller.signal.aborted) return;
       setImages(body.images ?? []);
+      setFailedImages(new Set());
     } catch (reason: unknown) {
+      if (controller.signal.aborted) return;
       setError(reason instanceof Error ? reason.message : "Images could not be loaded.");
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
   }, [category, endpoint, requestHeaders]);
 
   useEffect(() => {
-    void loadImages();
+    const timer = window.setTimeout(() => void loadImages(), 0);
+    return () => {
+      window.clearTimeout(timer);
+      loadControllerRef.current?.abort();
+    };
   }, [loadImages]);
 
   const resetForm = () => {
@@ -177,12 +221,13 @@ export function ImageManagementControls({
           timeoutMs: 120_000,
           signal: AbortSignal.any([controller.signal, AbortSignal.timeout(120_000)]),
         });
-        const body = (await response.json()) as {
+        const body = (await response.json().catch(() => ({}))) as {
+          detail?: string;
           error?: { message?: string };
           image?: ManagedImageRecord;
         };
         if (!response.ok) {
-          throw new Error(body.error?.message ?? "Image could not be uploaded.");
+          throw new Error(body.error?.message ?? body.detail ?? "Image could not be uploaded.");
         }
         uploaded += 1;
         const uploadedImage = body.image;
@@ -231,10 +276,12 @@ export function ImageManagementControls({
       setFeedback(
         `Upload canceled after ${uploaded} of ${selectedFiles.length} images uploaded. The active image may still finish on the server, so check the image list after it settles.`,
       );
-    } else if (failures.length > 0) {
+    } else if (failures.length > 0 && uploaded > 0) {
       setFeedback(`Uploaded ${uploaded} of ${selectedFiles.length} images.`);
-    } else {
+    } else if (uploaded > 0) {
       setFeedback(`${uploaded} image${uploaded === 1 ? "" : "s"} uploaded successfully.`);
+    } else {
+      setFeedback(null);
     }
   };
 
@@ -252,11 +299,14 @@ export function ImageManagementControls({
         headers: { ...requestHeaders, "Content-Type": "application/json" },
         body: JSON.stringify({ category, imageUrl: url.trim() }),
       });
-      const body = (await response.json()) as {
+      const body = (await response.json().catch(() => ({}))) as {
+        detail?: string;
         error?: { message?: string };
         image?: ManagedImageRecord;
       };
-      if (!response.ok) throw new Error(body.error?.message ?? "Image could not be added.");
+      if (!response.ok) {
+        throw new Error(body.error?.message ?? body.detail ?? "Image could not be added.");
+      }
       resetForm();
       setFeedback("Image saved on the server.");
       if (body.image) {
@@ -290,8 +340,13 @@ export function ImageManagementControls({
           headers: requestHeaders,
         },
       );
-      const body = (await response.json()) as { error?: { message?: string } };
-      if (!response.ok) throw new Error(body.error?.message ?? "Image could not be deleted.");
+      const body = (await response.json().catch(() => ({}))) as {
+        detail?: string;
+        error?: { message?: string };
+      };
+      if (!response.ok) {
+        throw new Error(body.error?.message ?? body.detail ?? "Image could not be deleted.");
+      }
       setImages((current) => current.filter((candidate) => candidate.id !== image.id));
       notifyManagedImagesChanged(collection);
       setFeedback("Image deleted.");
@@ -311,28 +366,36 @@ export function ImageManagementControls({
         headers: { ...requestHeaders, "Content-Type": "application/json" },
         body: JSON.stringify({ categoryType: collection, displayLocation }),
       });
-      const body = (await response.json()) as {
+      const body = (await response.json().catch(() => ({}))) as {
+        detail?: string;
         error?: { message?: string };
         image?: {
           id: string;
+          displayLocation?: string;
           display_location?: string;
+          displayOrder?: number;
           display_order?: number;
+          active?: boolean;
           is_active?: boolean;
         };
       };
-      if (!response.ok)
-        throw new Error(body.error?.message ?? "Image placement could not be saved.");
+      if (!response.ok) {
+        throw new Error(
+          body.error?.message ?? body.detail ?? "Image placement could not be saved.",
+        );
+      }
       if (body.image) {
+        const nextLocation = body.image.displayLocation ?? body.image.display_location;
+        const nextOrder = body.image.displayOrder ?? body.image.display_order;
+        const nextActive = body.image.active ?? body.image.is_active;
         setImages((current) =>
           current.map((candidate) =>
             candidate.id === image.id
               ? (() => {
                   const updated = { ...candidate };
-                  if (body.image!.display_location !== undefined)
-                    updated.displayLocation = body.image!.display_location;
-                  if (body.image!.display_order !== undefined)
-                    updated.displayOrder = body.image!.display_order;
-                  if (body.image!.is_active !== undefined) updated.active = body.image!.is_active;
+                  if (nextLocation !== undefined) updated.displayLocation = nextLocation;
+                  if (nextOrder !== undefined) updated.displayOrder = nextOrder;
+                  if (nextActive !== undefined) updated.active = nextActive;
                   return updated;
                 })()
               : candidate,
@@ -348,7 +411,8 @@ export function ImageManagementControls({
     }
   };
 
-  const canSave = Boolean(files.length || url.trim()) && !saving;
+  const canSave =
+    ((canUpload && files.length > 0) || (canAddUrl && Boolean(url.trim()))) && !saving;
 
   return (
     <section
@@ -375,101 +439,107 @@ export function ImageManagementControls({
         </p>
       </div>
 
-      <div className="mt-5 grid gap-3 rounded-xl border border-[var(--color-border-warm)] bg-white/60 p-4 md:grid-cols-[1fr_auto]">
-        <div className="grid gap-3 sm:grid-cols-2">
-          <label className="grid gap-1 text-sm text-[#46536b]">
-            Upload from computer
-            <input
-              ref={fileInputRef}
-              type="file"
-              multiple
-              accept="image/jpeg,image/png,image/webp,image/avif"
-              onChange={(event) => {
-                setFiles(Array.from(event.currentTarget.files ?? []));
-                setUrl("");
-              }}
-              disabled={saving}
-              className="block w-full rounded-lg border border-[var(--color-border-warm)] bg-white px-3 py-2 text-sm"
-            />
-            <span className="text-xs text-[#46536b]">
-              Select multiple images; they upload one at a time in selection order.
-            </span>
-          </label>
-          <label className="grid gap-1 text-sm text-[#46536b]">
-            Add image URL
-            <input
-              type="url"
-              value={url}
-              onChange={(event) => {
-                setUrl(event.target.value);
-                setFiles([]);
-                if (fileInputRef.current) fileInputRef.current.value = "";
-              }}
-              placeholder="https://example.com/image.webp"
-              disabled={saving}
-              className="rounded-lg border border-[var(--color-border-warm)] bg-white px-3 py-2 text-sm text-[#051838]"
-            />
-          </label>
-        </div>
-        <div className="flex flex-wrap items-end gap-2">
-          <button
-            type="button"
-            onClick={() => void addImage()}
-            disabled={!canSave}
-            className="luxury-button px-4 py-2 text-xs uppercase tracking-[0.1em] disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {saving ? "Saving..." : "Save image"}
-          </button>
-          {uploadProgress ? (
-            <button
-              type="button"
-              onClick={cancelUploads}
-              disabled={uploadProgress.canceling}
-              className="rounded-lg border border-red-300 px-4 py-2 text-xs text-red-800 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {uploadProgress.canceling ? "Canceling..." : "Cancel uploads"}
-            </button>
-          ) : null}
-          <button
-            type="button"
-            onClick={resetForm}
-            disabled={saving}
-            className="rounded-lg border border-[var(--color-border-warm)] px-4 py-2 text-xs text-[#051838] disabled:opacity-50"
-          >
-            Cancel
-          </button>
-        </div>
-        {previewFile ? (
-          <div className="sm:col-span-2">
-            <p className="mb-2 text-xs uppercase tracking-[0.12em] text-[#46536b]">
-              Preview of first image in upload order
-            </p>
-            <canvas
-              ref={previewCanvasRef}
-              aria-label="Selected image preview"
-              className="h-28 w-44 rounded-lg object-cover"
-            />
-            {files.length > 1 ? (
-              <ol
-                aria-label="Image upload order"
-                className="mt-2 max-h-24 list-inside list-decimal overflow-y-auto text-xs text-[#46536b]"
-              >
-                {files.map((selectedFile, index) => (
-                  <li
-                    key={`${index}-${selectedFile.name}-${selectedFile.size}-${selectedFile.lastModified}`}
-                  >
-                    {selectedFile.name}
-                  </li>
-                ))}
-              </ol>
+      {canUpload || canAddUrl ? (
+        <div className="mt-5 grid gap-3 rounded-xl border border-[var(--color-border-warm)] bg-white/60 p-4 md:grid-cols-[1fr_auto]">
+          <div className="grid gap-3 sm:grid-cols-2">
+            {canUpload ? (
+              <label className="grid gap-1 text-sm text-[#46536b]">
+                Upload from computer
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  accept="image/jpeg,image/png,image/webp,image/avif"
+                  onChange={(event) => {
+                    setFiles(Array.from(event.currentTarget.files ?? []));
+                    setUrl("");
+                  }}
+                  disabled={saving}
+                  className="block w-full rounded-lg border border-[var(--color-border-warm)] bg-white px-3 py-2 text-sm"
+                />
+                <span className="text-xs text-[#46536b]">
+                  Select multiple images; they upload one at a time in selection order.
+                </span>
+              </label>
+            ) : null}
+            {canAddUrl ? (
+              <label className="grid gap-1 text-sm text-[#46536b]">
+                Add image URL
+                <input
+                  type="url"
+                  value={url}
+                  onChange={(event) => {
+                    setUrl(event.target.value);
+                    setFiles([]);
+                    if (fileInputRef.current) fileInputRef.current.value = "";
+                  }}
+                  placeholder="https://example.com/image.webp"
+                  disabled={saving}
+                  className="rounded-lg border border-[var(--color-border-warm)] bg-white px-3 py-2 text-sm text-[#051838]"
+                />
+              </label>
             ) : null}
           </div>
-        ) : url.trim() ? (
-          <p className="sm:col-span-2 text-xs text-[#46536b]">
-            External image preview will be available after saving.
-          </p>
-        ) : null}
-      </div>
+          <div className="flex flex-wrap items-end gap-2">
+            <button
+              type="button"
+              onClick={() => void addImage()}
+              disabled={!canSave}
+              className="luxury-button px-4 py-2 text-xs uppercase tracking-[0.1em] disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {saving ? "Saving..." : "Save image"}
+            </button>
+            {uploadProgress ? (
+              <button
+                type="button"
+                onClick={cancelUploads}
+                disabled={uploadProgress.canceling}
+                className="rounded-lg border border-red-300 px-4 py-2 text-xs text-red-800 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {uploadProgress.canceling ? "Canceling..." : "Cancel uploads"}
+              </button>
+            ) : null}
+            <button
+              type="button"
+              onClick={resetForm}
+              disabled={saving}
+              className="rounded-lg border border-[var(--color-border-warm)] px-4 py-2 text-xs text-[#051838] disabled:opacity-50"
+            >
+              Cancel
+            </button>
+          </div>
+          {previewFile ? (
+            <div className="sm:col-span-2">
+              <p className="mb-2 text-xs uppercase tracking-[0.12em] text-[#46536b]">
+                Preview of first image in upload order
+              </p>
+              <canvas
+                ref={previewCanvasRef}
+                aria-label="Selected image preview"
+                className="h-28 w-44 rounded-lg object-cover"
+              />
+              {files.length > 1 ? (
+                <ol
+                  aria-label="Image upload order"
+                  className="mt-2 max-h-24 list-inside list-decimal overflow-y-auto text-xs text-[#46536b]"
+                >
+                  {files.map((selectedFile, index) => (
+                    <li
+                      key={`${index}-${selectedFile.name}-${selectedFile.size}-${selectedFile.lastModified}`}
+                    >
+                      {selectedFile.name}
+                    </li>
+                  ))}
+                </ol>
+              ) : null}
+            </div>
+          ) : url.trim() ? (
+            <p className="sm:col-span-2 text-xs text-[#46536b]">
+              External image preview will be available after saving.
+            </p>
+          ) : null}
+        </div>
+      ) : null}
 
       {loading ? (
         <p className="mt-4 text-sm text-[#46536b]" role="status">
@@ -585,25 +655,27 @@ export function ImageManagementControls({
                   Display location
                   <select
                     value={image.displayLocation ?? "gallery"}
-                    disabled={saving || image.sourceType === "bundled"}
+                    disabled={!canUpdatePlacement || saving || image.sourceType === "bundled"}
                     onChange={(event) => void updatePlacement(image, event.target.value)}
-                    className="rounded-lg border border-[var(--color-border-warm)] bg-white px-2 py-2 text-[#051838]"
+                    className="rounded-lg border border-[var(--color-border-warm)] bg-white px-2 py-2 text-[#051838] disabled:opacity-50"
                   >
-                    <option value="homepage">Homepage</option>
-                    <option value="room_listing">Room listing</option>
-                    <option value="room_detail">Room detail</option>
-                    <option value="dining_section">Dining section</option>
-                    <option value="gallery">Gallery</option>
+                    {placementOptions.map(([value, label]) => (
+                      <option key={value} value={value}>
+                        {label}
+                      </option>
+                    ))}
                   </select>
                 </label>
-                <button
-                  type="button"
-                  onClick={() => void deleteImage(image)}
-                  disabled={saving}
-                  className="mt-1 w-fit rounded-lg border border-red-300 px-3 py-2 text-xs font-medium text-red-800 disabled:opacity-50"
-                >
-                  Delete image
-                </button>
+                {canDelete ? (
+                  <button
+                    type="button"
+                    onClick={() => void deleteImage(image)}
+                    disabled={saving}
+                    className="mt-1 w-fit rounded-lg border border-red-300 px-3 py-2 text-xs font-medium text-red-800 disabled:opacity-50"
+                  >
+                    Delete image
+                  </button>
+                ) : null}
               </div>
             </article>
           );

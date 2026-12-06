@@ -77,6 +77,8 @@ export function Hero({
     };
   }, []);
 
+  const safeCardIndex = cardSlides.length > 0 ? cardIndex % cardSlides.length : 0;
+
   return (
     <section
       ref={root}
@@ -119,7 +121,7 @@ export function Hero({
                     loading={i === 0 ? "eager" : "lazy"}
                     fetchPriority={i === 0 ? "high" : "auto"}
                     decoding="async"
-                    className={`absolute inset-0 size-full object-cover transition-all duration-[1500ms] ease-out ${i === cardIndex ? "opacity-100 scale-100 [clip-path:inset(0_0_0_0)]" : "opacity-0 scale-110 [clip-path:inset(0_0_0_100%)]"}`}
+                    className={`absolute inset-0 size-full object-cover transition-all duration-[1500ms] ease-out ${i === safeCardIndex ? "opacity-100 scale-100 [clip-path:inset(0_0_0_0)]" : "opacity-0 scale-110 [clip-path:inset(0_0_0_100%)]"}`}
                   />
                 ))}
               </div>
@@ -127,7 +129,7 @@ export function Hero({
               <div className="absolute bottom-6 left-6 right-6 flex items-end justify-between">
                 <p className="font-display text-2xl text-white">Rooms with a point of view</p>
                 <p className="eyebrow text-cream">
-                  {String(cardIndex + 1).padStart(2, "0")} /{" "}
+                  {String(cardSlides.length > 0 ? safeCardIndex + 1 : 0).padStart(2, "0")} /{" "}
                   {String(cardSlides.length).padStart(2, "0")}
                 </p>
               </div>

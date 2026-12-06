@@ -13,13 +13,14 @@ const Chatbot = dynamic(() => import("@/components/chatbot").then((module) => mo
 
 export default function ClientExtras() {
   const pathname = usePathname();
-  const isAdminRoute = pathname?.startsWith("/admin") ?? false;
+  const isUtilityRoute =
+    (pathname?.startsWith("/admin") ?? false) || (pathname?.startsWith("/convert") ?? false);
 
   return (
     <>
       <SmoothScroll />
-      {!isAdminRoute && <Cursor />}
-      {!isAdminRoute && <Chatbot />}
+      {!isUtilityRoute && <Cursor />}
+      {!isUtilityRoute && <Chatbot />}
       <Analytics />
       <Toaster position="top-right" />
     </>

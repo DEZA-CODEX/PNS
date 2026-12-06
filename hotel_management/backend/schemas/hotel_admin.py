@@ -2,10 +2,14 @@ from __future__ import annotations
 
 from datetime import date, time
 from decimal import Decimal
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+
+ShortServiceTag = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)
+]
 
 
 class StrictPayload(BaseModel):
@@ -93,10 +97,17 @@ class DailyRatePayload(StrictPayload):
     @model_validator(mode="after")
     def validate_adjustment(self) -> DailyRatePayload:
         is_override = self.override_price is not None
-        is_adjustment = self.adjustment_type is not None and self.adjustment_value is not None
-        if is_override == is_adjustment:
+        has_any_adj = self.adjustment_type is not None or self.adjustment_value is not None
+        has_full_adj = self.adjustment_type is not None and self.adjustment_value is not None
+        if is_override and has_any_adj:
+            raise ValueError("Set either an override price or an adjustment, not both.")
+        if not is_override and not has_full_adj:
             raise ValueError("Set either an override price or an adjustment type and value.")
-        if self.adjustment_type == "percentage_decrease" and self.adjustment_value > 100:
+        if (
+            self.adjustment_type == "percentage_decrease"
+            and self.adjustment_value is not None
+            and self.adjustment_value > 100
+        ):
             raise ValueError("A percentage decrease cannot exceed 100 percent.")
         return self
 
@@ -116,7 +127,7 @@ class BanquetPackagePayload(StrictPayload):
     hall_id: UUID
     name: str = Field(min_length=1, max_length=120)
     description: str = Field(default="", max_length=2_000)
-    included_services: list[str] = Field(default_factory=list, max_length=100)
+    included_services: list[ShortServiceTag] = Field(default_factory=list, max_length=100)
     is_active: bool = True
 
 
@@ -124,7 +135,7 @@ class BanquetPackagePatch(StrictPayload):
     hall_id: UUID | None = None
     name: str | None = Field(default=None, min_length=1, max_length=120)
     description: str | None = Field(default=None, max_length=2_000)
-    included_services: list[str] | None = Field(default=None, max_length=100)
+    included_services: list[ShortServiceTag] | None = Field(default=None, max_length=100)
     is_active: bool | None = None
 
 

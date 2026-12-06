@@ -5,8 +5,11 @@ import { useEffect, useRef, useState } from "react";
 
 import type { BookingDetails } from "@/home/components/Booking/BookingWidget";
 import { Navbar } from "@/components/Navbar";
+import { pauseSmoothScroll, resumeSmoothScroll } from "@/components/SmoothScroll";
+import { HOTEL_CONTACT } from "@/data/contact";
 import { Footer } from "@/sections/Footer";
 import { apiFetch } from "@/lib/api-client";
+import { safePublicImageUrl } from "@/lib/utils";
 import { RoomReservationPanel } from "./RoomReservationPanel";
 import type { PublicRoomType } from "../types/public";
 
@@ -23,26 +26,27 @@ type DisplayRoom = {
 };
 
 function RoomStage({ rooms, activeIndex }: { rooms: DisplayRoom[]; activeIndex: number }) {
-  const [failedImage, setFailedImage] = useState<string | null>(null);
-  const room = rooms[activeIndex];
+  const [failedImages, setFailedImages] = useState<string[]>([]);
+  const safeIndex = rooms.length > 0 ? Math.min(activeIndex, rooms.length - 1) : 0;
+  const room = rooms[safeIndex];
+  const imageSrc = safePublicImageUrl(room?.image);
 
   return (
     <div className="room-stage-spatial relative h-[min(75vw,42rem)] min-h-[22rem] w-full [perspective:1200px] lg:sticky lg:top-28">
       <div className="room-stage-oval absolute inset-0 overflow-hidden rounded-full bg-[#051838]">
-        {room?.image && failedImage !== room.image ? (
+        {room && imageSrc && !failedImages.includes(imageSrc) ? (
           <img
-            key={room.image}
-            src={room.image}
+            key={imageSrc}
+            src={imageSrc}
             alt={`${room.name} at Hotel PNS Nakshatra`}
             width="1200"
             height="900"
             loading="eager"
             fetchPriority="high"
             onError={() => {
-              setFailedImage(room.image);
-              if (process.env.NODE_ENV === "development") {
-                console.error(`Room image failed to load (${room.name}): ${room.image}`);
-              }
+              setFailedImages((current) =>
+                current.includes(imageSrc) ? current : [...current, imageSrc],
+              );
             }}
             className="absolute inset-0 size-full transition-[opacity,transform] duration-1000 ease-out"
             style={{ objectFit: "cover", objectPosition: "center" }}
@@ -60,7 +64,8 @@ function RoomStage({ rooms, activeIndex }: { rooms: DisplayRoom[]; activeIndex: 
       <div className="pointer-events-none absolute inset-x-[20%] bottom-[21%] z-10 flex justify-between border-t border-gold/50 pt-3 text-[0.65rem] uppercase tracking-[0.2em] text-cream/80">
         <span>{room?.name ?? "Hotel rooms"}</span>
         <span>
-          0{activeIndex + 1} / {String(rooms.length).padStart(2, "0")}
+          {String(rooms.length > 0 ? safeIndex + 1 : 0).padStart(2, "0")} /{" "}
+          {String(rooms.length).padStart(2, "0")}
         </span>
       </div>
     </div>
@@ -116,31 +121,51 @@ export function Rooms() {
     ]),
   );
   const openBooking = (details?: BookingDetails, roomId?: string) => {
-    if (details) setBookingDetails(details);
-    setSelectedRoomId(roomId);
+    if (details && Array.isArray(details.roomTypes)) setBookingDetails(details);
+    setSelectedRoomId(typeof roomId === "string" ? roomId : undefined);
     setBooking(true);
   };
 
   useEffect(() => {
-    void apiFetch("/hotel/public/rooms")
+    if (!booking) return;
+    pauseSmoothScroll();
+    return () => resumeSmoothScroll();
+  }, [booking]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void apiFetch("/hotel/public/rooms", { signal: controller.signal, silent: true })
       .then(async (response) => {
+        const payload = (await response.json().catch(() => ({}))) as {
+          detail?: string;
+          error?: { message?: string };
+          rooms?: PublicRoomType[];
+        };
         if (!response.ok) {
-          const payload = await response.json();
-          throw new Error(payload.detail ?? "Room availability is temporarily unavailable.");
+          throw new Error(
+            payload.detail ??
+              payload.error?.message ??
+              "Room availability is temporarily unavailable.",
+          );
         }
-        const payload = (await response.json()) as { rooms?: PublicRoomType[] };
         setManagedRooms(payload.rooms ?? []);
       })
       .catch((reason: unknown) => {
+        if (controller.signal.aborted) return;
         setRoomsError(reason instanceof Error ? reason.message : "Rooms could not be loaded.");
       })
-      .finally(() => setRoomsLoading(false));
+      .finally(() => {
+        if (!controller.signal.aborted) setRoomsLoading(false);
+      });
+    return () => controller.abort();
   }, []);
 
   useEffect(() => {
     const element = showcase.current;
-    if (!element) return;
+    if (!element || managedRooms.length === 0) return;
+    let rafId = 0;
     const updateActive = () => {
+      rafId = 0;
       const cards = [...element.querySelectorAll<HTMLElement>("[data-room-index]")];
       if (cards.length === 0) return;
       const midpoint = window.innerHeight * 0.48;
@@ -153,12 +178,18 @@ export function Rooms() {
           nearestDistance = distance;
         }
       });
-      setActiveIndex(nearest);
+      setActiveIndex((current) => (current === nearest ? current : nearest));
+    };
+    const onScroll = () => {
+      if (!rafId) rafId = window.requestAnimationFrame(updateActive);
     };
     updateActive();
-    window.addEventListener("scroll", updateActive, { passive: true });
-    return () => window.removeEventListener("scroll", updateActive);
-  }, []);
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, [managedRooms.length]);
 
   return (
     <div className="readable-content bg-background">
@@ -247,7 +278,8 @@ export function Rooms() {
                       data-room-index={index}
                     >
                       <p className="eyebrow text-gold">
-                        0{index + 1} / {String(managedRooms.length).padStart(2, "0")}
+                        {String(index + 1).padStart(2, "0")} /{" "}
+                        {String(managedRooms.length).padStart(2, "0")}
                       </p>
                       <h3 className="mt-4 font-display text-[clamp(3rem,7vw,6rem)] leading-none">
                         {room.name}
@@ -265,13 +297,18 @@ export function Rooms() {
                       {room.room_size_sqm ? (
                         <p className="mt-2 text-sm text-white/70">{room.room_size_sqm} sqm</p>
                       ) : null}
-                      {room.images[0]?.url ? (
-                        <img
-                          src={room.images[0].url}
-                          alt={room.images[0].altText || room.name}
-                          className="mt-6 aspect-[16/10] w-full object-cover"
-                        />
-                      ) : null}
+                      {(() => {
+                        const primary = room.images.find((item) => item.isPrimary) ?? room.images[0];
+                        const cardImageUrl = safePublicImageUrl(primary?.url);
+                        return cardImageUrl ? (
+                          <img
+                            src={cardImageUrl}
+                            alt={primary?.altText || room.name}
+                            loading="lazy"
+                            className="mt-6 aspect-[16/10] w-full object-cover"
+                          />
+                        ) : null;
+                      })()}
                       <ul className="mt-5 grid gap-2 text-sm text-white/75 sm:grid-cols-2">
                         {room.amenities.map((amenity) => (
                           <li key={amenity.id} className="flex items-center gap-2">
@@ -383,12 +420,17 @@ export function Rooms() {
             </p>
             <div className="mt-9 flex flex-wrap justify-center gap-4">
               <button
+                type="button"
                 onClick={() => openBooking()}
                 className="luxury-button luxury-button-hover px-6 py-4"
               >
                 Check availability
               </button>
-              <button onClick={() => openBooking()} className="luxury-button-ghost px-6 py-4">
+              <button
+                type="button"
+                onClick={() => openBooking()}
+                className="luxury-button-ghost px-6 py-4"
+              >
                 Reserve now
               </button>
             </div>
@@ -404,9 +446,9 @@ export function Rooms() {
               <span className="italic text-gold">in Vellore.</span>
             </h2>
             <a
-              href="https://maps.app.goo.gl/MhVVYxgfvEiwWW6d8"
+              href={HOTEL_CONTACT.mapsShareUrl}
               target="_blank"
-              rel="noreferrer"
+              rel="noopener noreferrer"
               className="text-link mt-8"
             >
               Get directions <ArrowUpRight className="ml-2 size-4" />
@@ -414,7 +456,7 @@ export function Rooms() {
           </div>
           <div className="grid gap-7 text-sm text-muted-foreground sm:grid-cols-2">
             <div>
-              <p className="eyebrow text-ink">Hotel PNS Nakshatra</p>
+              <p className="eyebrow text-ink">{HOTEL_CONTACT.name}</p>
               <p className="mt-3 leading-relaxed">
                 Hotel PNS Nakshatra is a symbol of elegance and sophistication, a contemporary
                 3-star luxury hotel situated in the vibrant city of Vellore.
@@ -431,38 +473,61 @@ export function Rooms() {
             </div>
             <div className="space-y-3">
               <p className="eyebrow text-ink">Reservations</p>
-              <a href="tel:04162266111" className="flex items-center gap-2 hover:text-gold">
-                <Phone className="size-4 text-gold" />
-                0416 2266111 / 0416 2266222
+              <div className="flex items-center gap-2">
+                <Phone className="size-4 shrink-0 text-gold" aria-hidden="true" />
+                <span>
+                  <a href={HOTEL_CONTACT.landlinePrimaryHref} className="hover:text-gold">
+                    {HOTEL_CONTACT.landlinePrimary}
+                  </a>{" "}
+                  /{" "}
+                  <a href={HOTEL_CONTACT.landlineSecondaryHref} className="hover:text-gold">
+                    {HOTEL_CONTACT.landlineSecondary}
+                  </a>
+                </span>
+              </div>
+              <a
+                href={HOTEL_CONTACT.reservationsPhoneHref}
+                className="flex items-center gap-2 hover:text-gold"
+              >
+                <Phone className="size-4 text-gold" aria-hidden="true" />
+                {HOTEL_CONTACT.reservationsPhone}
               </a>
-              <a href="tel:+917598498603" className="flex items-center gap-2 hover:text-gold">
-                <Phone className="size-4 text-gold" />
-                +91 75984 98603
-              </a>
-              <a href="mailto:fo@hotelpnsnakshatra.com" className="block hover:text-gold">
-                fo@hotelpnsnakshatra.com
+              <a href={HOTEL_CONTACT.emailHref} className="block break-all hover:text-gold">
+                {HOTEL_CONTACT.email}
               </a>
               <p className="pt-3 leading-relaxed">
-                CLINQ - Bar: +91 75984 98605
+                {HOTEL_CONTACT.restaurants.clinq.name} - Bar:{" "}
+                <a href={HOTEL_CONTACT.restaurants.clinq.phoneHref} className="hover:text-gold">
+                  {HOTEL_CONTACT.restaurants.clinq.phone}
+                </a>
                 <br />
-                Vrindavan Veg Restaurant: +91 75984 98605
+                {HOTEL_CONTACT.restaurants.vrindavan.name} Veg Restaurant:{" "}
+                <a
+                  href={HOTEL_CONTACT.restaurants.vrindavan.phoneHref}
+                  className="hover:text-gold"
+                >
+                  {HOTEL_CONTACT.restaurants.vrindavan.phone}
+                </a>
                 <br />
-                Cloud 9 - Rooftop Restaurant: +91 75984 98602
+                {HOTEL_CONTACT.restaurants.cloud9.name} - Rooftop Restaurant:{" "}
+                <a href={HOTEL_CONTACT.restaurants.cloud9.phoneHref} className="hover:text-gold">
+                  {HOTEL_CONTACT.restaurants.cloud9.phone}
+                </a>
               </p>
               <a
-                href="https://maps.app.goo.gl/MhVVYxgfvEiwWW6d8"
+                href={HOTEL_CONTACT.mapsShareUrl}
                 target="_blank"
-                rel="noreferrer"
+                rel="noopener noreferrer"
                 className="flex items-center gap-2 pt-2 hover:text-gold"
               >
-                <MapPin className="size-4 text-gold" />
+                <MapPin className="size-4 text-gold" aria-hidden="true" />
                 Get directions
               </a>
             </div>
           </div>
         </section>
-        <Footer onBook={() => openBooking()} />
       </main>
+      <Footer onBook={() => openBooking()} />
       {booking ? (
         <RoomReservationPanel
           key={selectedRoomId ?? "default-room"}

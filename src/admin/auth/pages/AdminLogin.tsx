@@ -1,7 +1,7 @@
 "use client";
 
 import { CheckCircle2, ShieldCheck } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import Link from "next/link";
 
 import { AuthButton } from "../components/AuthButton";
@@ -28,7 +28,12 @@ export function AdminLogin() {
 
   const handleChange = (field: keyof LoginFormData, value: string | boolean) => {
     setForm((current) => ({ ...current, [field]: value }));
-    setErrors((current) => ({ ...current, [field]: undefined }));
+    setErrors((current) => {
+      if (!(field in current)) return current;
+      const next = { ...current };
+      delete next[field];
+      return next;
+    });
     setSubmitMessage(null);
   };
 
@@ -111,7 +116,7 @@ export function AdminLogin() {
             label="Email / Username"
             type="email"
             autoComplete="username"
-            placeholder="name@pnsnakshatra.com"
+            placeholder="name@hotelpnsnakshatra.com"
             value={form.email}
             onChange={(event) => handleChange("email", event.target.value)}
             error={errors.email}

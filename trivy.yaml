@@ -1,0 +1,24 @@
+# Repository Trivy configuration referenced by .github/workflows/trivy.yml
+severity:
+  - CRITICAL
+  - HIGH
+  - MEDIUM
+
+scan:
+  skip-dirs:
+    - node_modules
+    - .next
+    - backend/.venv
+    - .git
+    - .railway/node_modules
+
+vulnerability:
+  type:
+    - os
+    - library
+
+secret:
+  config: ""
+
+misconfiguration:
+  include-non-failures: false

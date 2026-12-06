@@ -1,11 +1,62 @@
 from __future__ import annotations
 
-from datetime import date, datetime, time
+import re
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    AnyHttpUrl,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
+
+from app.core.config import get_settings
+from app.services.image_service import is_safe_public_image_url
+from hotel_management.backend.services.hotel_pricing import (
+    MAX_BANQUET_DAYS,
+    MAX_STAY_NIGHTS,
+    get_hotel_timezone,
+    to_hotel_local,
+)
+
+_EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
+_MAX_ADVANCE_DAYS = 730
+ShortTag = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+
+
+def _validate_optional_email(value: str | None) -> str | None:
+    if value is None or value == "":
+        return None
+    normalized = value.strip()
+    if len(normalized) > 254 or not _EMAIL_RE.fullmatch(normalized):
+        raise ValueError("Enter a valid email address.")
+    return normalized
+
+
+def _validate_stay_window(check_in_at: datetime, check_out_at: datetime) -> None:
+    if check_in_at.tzinfo is None or check_out_at.tzinfo is None:
+        raise ValueError("Check-in and check-out must include a timezone.")
+    if check_out_at <= check_in_at:
+        raise ValueError("Check-out must be later than check-in.")
+    tz_name = get_settings().hotel_timezone
+    local_in = to_hotel_local(check_in_at, tz_name)
+    local_out = to_hotel_local(check_out_at, tz_name)
+    today = datetime.now(get_hotel_timezone(tz_name)).date()
+    if local_in.date() < today:
+        raise ValueError("Check-in date cannot be in the past.")
+    if local_in.date() > today + timedelta(days=_MAX_ADVANCE_DAYS):
+        raise ValueError(f"Reservations can only be made up to {_MAX_ADVANCE_DAYS} days in advance.")
+    nights = (local_out.date() - local_in.date()).days
+    if nights <= 0:
+        raise ValueError("The stay must include at least one night.")
+    if nights > MAX_STAY_NIGHTS:
+        raise ValueError(f"Stays cannot exceed {MAX_STAY_NIGHTS} nights per reservation.")
 
 
 class StrictPayload(BaseModel):
@@ -119,12 +170,17 @@ class DailyRatePayload(StrictPayload):
     @model_validator(mode="after")
     def validate_adjustment(self) -> DailyRatePayload:
         is_override = self.override_price is not None
-        is_adjustment = self.adjustment_type is not None and self.adjustment_value is not None
-        if is_override == is_adjustment:
+        has_any_adj = self.adjustment_type is not None or self.adjustment_value is not None
+        has_full_adj = self.adjustment_type is not None and self.adjustment_value is not None
+        if is_override and has_any_adj:
+            raise ValueError("Set either an override price or an adjustment, not both.")
+        if not is_override and not has_full_adj:
             raise ValueError("Set either an override price or an adjustment type and value.")
-        if self.adjustment_type is not None and self.adjustment_value is None:
-            raise ValueError("An adjustment value is required.")
-        if self.adjustment_type == "percentage_decrease" and self.adjustment_value > 100:
+        if (
+            self.adjustment_type == "percentage_decrease"
+            and self.adjustment_value is not None
+            and self.adjustment_value > 100
+        ):
             raise ValueError("A percentage decrease cannot exceed 100 percent.")
         return self
 
@@ -137,7 +193,7 @@ class RoomReservationPayload(StrictPayload):
     rate_plan_id: UUID
     check_in_at: datetime
     check_out_at: datetime
-    adults: int = Field(ge=0, le=40)
+    adults: int = Field(ge=1, le=40)
     children: int = Field(default=0, ge=0, le=40)
     rooms: int = Field(default=1, ge=1, le=20)
     meal_plan: str = Field(default="room_only", min_length=1, max_length=50)
@@ -145,16 +201,11 @@ class RoomReservationPayload(StrictPayload):
     @field_validator("email")
     @classmethod
     def validate_email(cls, value: str | None) -> str | None:
-        if value is not None and ("@" not in value or value.startswith("@") or value.endswith("@")):
-            raise ValueError("Enter a valid email address.")
-        return value
+        return _validate_optional_email(value)
 
     @model_validator(mode="after")
     def validate_stay(self) -> RoomReservationPayload:
-        if self.check_in_at.tzinfo is None or self.check_out_at.tzinfo is None:
-            raise ValueError("Check-in and check-out must include a timezone.")
-        if self.check_out_at <= self.check_in_at:
-            raise ValueError("Check-out must be later than check-in.")
+        _validate_stay_window(self.check_in_at, self.check_out_at)
         if self.adults + self.children < 1:
             raise ValueError("At least one guest is required.")
         return self
@@ -206,17 +257,14 @@ class RoomQuotePayload(StrictPayload):
     rate_plan_id: UUID
     check_in_at: datetime
     check_out_at: datetime
-    adults: int = Field(ge=0, le=40)
+    adults: int = Field(ge=1, le=40)
     children: int = Field(default=0, ge=0, le=40)
     rooms: int = Field(default=1, ge=1, le=20)
     meal_plan: str = Field(default="room_only", min_length=1, max_length=50)
 
     @model_validator(mode="after")
     def validate_stay(self) -> RoomQuotePayload:
-        if self.check_in_at.tzinfo is None or self.check_out_at.tzinfo is None:
-            raise ValueError("Check-in and check-out must include a timezone.")
-        if self.check_out_at <= self.check_in_at:
-            raise ValueError("Check-out must be later than check-in.")
+        _validate_stay_window(self.check_in_at, self.check_out_at)
         if self.adults + self.children < 1:
             raise ValueError("At least one guest is required.")
         return self
@@ -228,6 +276,15 @@ class HotelImageURLPayload(StrictPayload):
     alt_text: str = Field(default="", max_length=500)
     display_order: int = Field(default=0, ge=0, le=10000)
     is_primary: bool = False
+
+    @field_validator("image_url")
+    @classmethod
+    def validate_public_https_url(cls, value: AnyHttpUrl) -> AnyHttpUrl:
+        if not is_safe_public_image_url(str(value), allow_http=False):
+            raise ValueError(
+                "Enter a valid public HTTPS image URL without embedded credentials."
+            )
+        return value
 
 
 class HotelImagePatch(StrictPayload):
@@ -246,7 +303,7 @@ class BanquetHallPayload(StrictPayload):
     max_guests: int = Field(ge=1, le=10000)
     dimensions: str = Field(default="", max_length=120)
     floor: str = Field(default="", max_length=80)
-    facilities: list[str] = Field(default_factory=list, max_length=100)
+    facilities: list[ShortTag] = Field(default_factory=list, max_length=100)
     setup_buffer_minutes: int = Field(default=60, ge=0, le=1440)
     cleanup_buffer_minutes: int = Field(default=60, ge=0, le=1440)
     is_active: bool = True
@@ -269,7 +326,7 @@ class BanquetHallPatch(StrictPayload):
     max_guests: int | None = Field(default=None, ge=1, le=10000)
     dimensions: str | None = Field(default=None, max_length=120)
     floor: str | None = Field(default=None, max_length=80)
-    facilities: list[str] | None = Field(default=None, max_length=100)
+    facilities: list[ShortTag] | None = Field(default=None, max_length=100)
     setup_buffer_minutes: int | None = Field(default=None, ge=0, le=1440)
     cleanup_buffer_minutes: int | None = Field(default=None, ge=0, le=1440)
     is_active: bool | None = None
@@ -287,7 +344,7 @@ class BanquetPackagePayload(StrictPayload):
     hall_id: UUID
     name: str = Field(min_length=1, max_length=120)
     description: str = Field(default="", max_length=2000)
-    included_services: list[str] = Field(default_factory=list, max_length=100)
+    included_services: list[ShortTag] = Field(default_factory=list, max_length=100)
     is_active: bool = True
 
 
@@ -322,8 +379,13 @@ class BanquetEnquiryPayload(StrictPayload):
     event_start_at: datetime
     event_end_at: datetime
     expected_guests: int = Field(ge=1, le=10000)
-    additional_services: list[str] = Field(default_factory=list, max_length=100)
+    additional_services: list[ShortTag] = Field(default_factory=list, max_length=100)
     notes: str = Field(default="", max_length=2000)
+
+    @field_validator("email")
+    @classmethod
+    def validate_email(cls, value: str | None) -> str | None:
+        return _validate_optional_email(value)
 
     @model_validator(mode="after")
     def validate_event(self) -> BanquetEnquiryPayload:
@@ -331,4 +393,15 @@ class BanquetEnquiryPayload(StrictPayload):
             raise ValueError("Event times must include a timezone.")
         if self.event_end_at <= self.event_start_at:
             raise ValueError("The event end time must be later than the start time.")
+        if self.event_end_at - self.event_start_at > timedelta(days=MAX_BANQUET_DAYS):
+            raise ValueError(f"Banquet events cannot exceed {MAX_BANQUET_DAYS} days per enquiry.")
+        tz_name = get_settings().hotel_timezone
+        local_start = to_hotel_local(self.event_start_at, tz_name)
+        today = datetime.now(get_hotel_timezone(tz_name)).date()
+        if local_start.date() < today:
+            raise ValueError("Event start date cannot be in the past.")
+        if local_start.date() > today + timedelta(days=_MAX_ADVANCE_DAYS):
+            raise ValueError(
+                f"Banquet enquiries can only be made up to {_MAX_ADVANCE_DAYS} days in advance."
+            )
         return self

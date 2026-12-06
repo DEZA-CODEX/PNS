@@ -1,14 +1,74 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { ArrowDown, ArrowUpRight, CalendarDays, Cake, Heart, Sparkles, Users } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowUpRight,
+  CalendarDays,
+  Cake,
+  Heart,
+  Sparkles,
+  Users,
+  X,
+} from "lucide-react";
 import gsap from "gsap";
 import { Navbar } from "@/components/Navbar";
+import { pauseSmoothScroll, resumeSmoothScroll } from "@/components/SmoothScroll";
 import { Footer } from "@/sections/Footer";
+import { useDialogAccessibility } from "@/hooks/useDialogAccessibility";
 import { useReveal } from "@/hooks/useReveal";
 import eventsBanquet from "@/assets/events-banquet.jpg";
 import { apiFetch } from "@/lib/api-client";
-import { BanquetEnquiryPanel, type PublicBanquetHall } from "./BanquetEnquiryPanel";
+import { safePublicImageUrl } from "@/lib/utils";
+import {
+  BanquetEnquiryPanel,
+  formatBanquetRateLabel,
+  type PublicBanquetHall,
+} from "./BanquetEnquiryPanel";
+
+function BanquetLightbox({
+  image,
+  onClose,
+}: {
+  image: { src: string; alt: string } | null;
+  onClose: () => void;
+}) {
+  const open = image !== null;
+  const dialogRef = useDialogAccessibility(open, onClose);
+  if (!image) return null;
+  return (
+    <div data-lenis-prevent className="fixed inset-0 z-[95]">
+      <button
+        type="button"
+        aria-label="Close image preview"
+        onClick={onClose}
+        className="absolute inset-0 bg-[#04142f]/90 backdrop-blur-sm"
+      />
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label={image.alt}
+        tabIndex={-1}
+        className="absolute left-1/2 top-1/2 w-[min(94vw,1100px)] -translate-x-1/2 -translate-y-1/2 p-4"
+      >
+        <button
+          type="button"
+          aria-label="Close image preview"
+          onClick={onClose}
+          className="ml-auto mb-3 flex items-center gap-1.5 rounded border border-white/30 bg-[#051838]/80 px-3 py-1.5 text-xs uppercase tracking-[0.12em] text-white hover:border-gold hover:text-gold"
+        >
+          <X className="size-4" /> Close
+        </button>
+        <img
+          src={image.src}
+          alt={image.alt}
+          className="max-h-[82vh] w-full border border-gold/40 object-contain"
+        />
+      </div>
+    </div>
+  );
+}
 
 const eventTypes = [
   [Heart, "Weddings & receptions"],
@@ -26,28 +86,47 @@ export function Banquet() {
   const [hallsError, setHallsError] = useState<string | null>(null);
   const [enquiryOpen, setEnquiryOpen] = useState(false);
   const [selectedHallId, setSelectedHallId] = useState<string | undefined>();
+  const [lightboxImage, setLightboxImage] = useState<{ src: string; alt: string } | null>(null);
   const openEventEnquiry = (hallId?: string) => {
-    setSelectedHallId(hallId);
+    setSelectedHallId(typeof hallId === "string" ? hallId : undefined);
     setEnquiryOpen(true);
   };
-  useReveal(true);
+  useReveal(true, halls.length);
 
   useEffect(() => {
-    void apiFetch("/hotel/public/banquets")
+    if (!enquiryOpen && !lightboxImage) return;
+    pauseSmoothScroll();
+    return () => resumeSmoothScroll();
+  }, [enquiryOpen, lightboxImage]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void apiFetch("/hotel/public/banquets", { signal: controller.signal, silent: true })
       .then(async (response) => {
+        const payload = (await response.json().catch(() => ({}))) as {
+          detail?: string;
+          error?: { message?: string };
+          halls?: PublicBanquetHall[];
+        };
         if (!response.ok) {
-          const payload = await response.json();
-          throw new Error(payload.detail ?? "Banquet availability is temporarily unavailable.");
+          throw new Error(
+            payload.detail ??
+              payload.error?.message ??
+              "Banquet availability is temporarily unavailable.",
+          );
         }
-        const payload = (await response.json()) as { halls?: PublicBanquetHall[] };
         setHalls(payload.halls ?? []);
       })
       .catch((reason: unknown) => {
+        if (controller.signal.aborted) return;
         setHallsError(
           reason instanceof Error ? reason.message : "Banquet halls could not be loaded.",
         );
       })
-      .finally(() => setHallsLoading(false));
+      .finally(() => {
+        if (!controller.signal.aborted) setHallsLoading(false);
+      });
+    return () => controller.abort();
   }, []);
 
   useEffect(() => {
@@ -64,7 +143,7 @@ export function Banquet() {
 
   return (
     <div className="readable-content min-h-screen bg-background text-foreground">
-      <Navbar onBook={openEventEnquiry} />
+      <Navbar onBook={() => openEventEnquiry()} />
       <main ref={root}>
         <section className="relative isolate flex min-h-[min(850px,100svh)] items-end overflow-hidden bg-[#051838] px-6 pb-16 pt-36 lg:px-12 lg:pb-24 lg:pt-48">
           <img
@@ -176,7 +255,7 @@ export function Banquet() {
                 <p className="eyebrow text-gold">02 — Find your setting</p>
                 <h2 className="mt-5 max-w-3xl font-display text-[clamp(3rem,7vw,7rem)] leading-[0.84] text-[var(--color-ivory)]">
                   Explore our <span className="italic text-gold">{halls.length || "event"}</span>{" "}
-                  spaces
+                  {halls.length === 1 ? "space" : "spaces"}
                 </h2>
               </div>
               <p className="max-w-sm text-sm leading-relaxed text-[var(--color-ivory)]/70">
@@ -205,29 +284,27 @@ export function Banquet() {
                     data-reveal
                   >
                     <div className="relative aspect-[4/3] overflow-hidden">
-                      {hall.images.length ? (
-                        <img
-                          src={
-                            hall.images.find((image) => image.isPrimary)?.url ??
-                            hall.images[0]?.url ??
-                            ""
-                          }
-                          alt={
-                            hall.images.find((image) => image.isPrimary)?.altText ||
-                            `${hall.name} banquet hall`
-                          }
-                          width={1200}
-                          height={900}
-                          loading="lazy"
-                          className="size-full object-cover transition duration-1000 group-hover:scale-105"
-                          style={{ objectPosition: "center" }}
-                        />
-                      ) : (
-                        <div
-                          className="size-full bg-[radial-gradient(circle_at_75%_35%,rgba(207,140,85,0.18),transparent_34%),linear-gradient(120deg,#051838_0%,#0a2448_100%)]"
-                          aria-label="No hall image configured"
-                        />
-                      )}
+                      {(() => {
+                        const primaryImg =
+                          hall.images.find((image) => image.isPrimary) ?? hall.images[0];
+                        const safeSrc = safePublicImageUrl(primaryImg?.url);
+                        return safeSrc ? (
+                          <img
+                            src={safeSrc}
+                            alt={primaryImg?.altText || `${hall.name} banquet hall`}
+                            width={1200}
+                            height={900}
+                            loading="lazy"
+                            className="size-full object-cover transition duration-1000 group-hover:scale-105"
+                            style={{ objectPosition: "center" }}
+                          />
+                        ) : (
+                          <div
+                            className="size-full bg-[radial-gradient(circle_at_75%_35%,rgba(207,140,85,0.18),transparent_34%),linear-gradient(120deg,#051838_0%,#0a2448_100%)]"
+                            aria-label="No hall image configured"
+                          />
+                        );
+                      })()}
                       <span className="absolute left-5 top-5 font-display text-4xl text-[var(--color-ivory)]/85">
                         {String(index + 1).padStart(2, "0")}
                       </span>
@@ -250,9 +327,9 @@ export function Banquet() {
                         </p>
                       ) : null}
                       <ul className="mt-4 flex flex-wrap gap-2 text-xs text-[var(--color-ivory)]/75">
-                        {hall.facilities.map((facility) => (
+                        {hall.facilities.map((facility, facilityIndex) => (
                           <li
-                            key={facility}
+                            key={`${hall.id}-${facility}-${facilityIndex}`}
                             className="rounded-full border border-white/15 px-3 py-1"
                           >
                             {facility}
@@ -298,12 +375,7 @@ export function Banquet() {
                         <ul className="mt-5 space-y-1 text-xs text-gold">
                           {hall.rate_plans.map((rate) => (
                             <li key={rate.id}>
-                              {rate.name} · {rate.pricingModel} ·{" "}
-                              {new Intl.NumberFormat("en-IN", {
-                                style: "currency",
-                                currency: "INR",
-                                maximumFractionDigits: 0,
-                              }).format(Number(rate.basePrice))}
+                              {rate.name} · {formatBanquetRateLabel(rate)}
                             </li>
                           ))}
                         </ul>
@@ -408,40 +480,45 @@ export function Banquet() {
                 </h2>
               </div>
               <p className="max-w-xs text-sm leading-relaxed text-ink/65">
-                Banquet galleries are managed by the Hotel Management team.
+                Warm lighting, adaptable seating, and tailored hospitality prepared around every
+                celebration.
               </p>
             </div>
             <div className="mt-10 grid gap-4 md:grid-cols-[1.35fr_0.65fr]" data-reveal>
-              <button
-                type="button"
-                className="group relative aspect-[16/9] overflow-hidden text-left"
-                aria-label="Open banquet hall image"
-              >
-                <img
-                  src={
-                    halls[0]?.images.find((image) => image.isPrimary)?.url ??
-                    halls[0]?.images[0]?.url ??
-                    eventsBanquet.src
-                  }
-                  alt={
-                    halls[0]?.images.find((image) => image.isPrimary)?.altText ||
-                    "Banquet hall interior at Hotel PNS Nakshatra"
-                  }
-                  width={1400}
-                  height={900}
-                  loading="lazy"
-                  className="size-full object-cover transition duration-700 group-hover:scale-105"
-                />
-                <span className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#051838]/85 to-transparent px-6 pb-5 pt-16 text-sm text-[var(--color-ivory)]">
-                  The evening begins here
-                </span>
-              </button>
+              {(() => {
+                const featured =
+                  halls[0]?.images.find((image) => image.isPrimary) ?? halls[0]?.images[0];
+                const featuredSrc = safePublicImageUrl(featured?.url) ?? eventsBanquet.src;
+                const featuredAlt =
+                  featured?.altText || "Banquet hall interior at Hotel PNS Nakshatra";
+                return (
+                  <button
+                    type="button"
+                    onClick={() => setLightboxImage({ src: featuredSrc, alt: featuredAlt })}
+                    className="group relative aspect-[16/9] cursor-zoom-in overflow-hidden text-left"
+                    aria-label="Preview banquet hall photograph"
+                  >
+                    <img
+                      src={featuredSrc}
+                      alt={featuredAlt}
+                      width={1400}
+                      height={900}
+                      loading="lazy"
+                      className="size-full object-cover transition duration-700 group-hover:scale-105"
+                    />
+                    <span className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#051838]/85 to-transparent px-6 pb-5 pt-16 text-sm text-[var(--color-ivory)]">
+                      The evening begins here
+                    </span>
+                  </button>
+                );
+              })()}
               <div className="flex aspect-[16/9] min-h-48 items-center justify-center border border-dashed border-gold/45 bg-background p-8 text-center md:aspect-auto">
                 <div>
                   <Sparkles className="mx-auto size-7 text-gold" aria-hidden="true" />
-                  <p className="mt-4 font-display text-2xl text-ink">More moments to come</p>
+                  <p className="mt-4 font-display text-2xl text-ink">Book a private tour</p>
                   <p className="mt-2 text-sm text-ink/60">
-                    New banquet images can be added through the hotel’s managed image workflow.
+                    Walk through our banquet spaces in person and customise staging, seating, and
+                    catering with our events team.
                   </p>
                 </div>
               </div>
@@ -473,15 +550,17 @@ export function Banquet() {
           </div>
         </section>
       </main>
-      <Footer onBook={openEventEnquiry} />
+      <Footer onBook={() => openEventEnquiry()} />
       {enquiryOpen ? (
         <BanquetEnquiryPanel
+          key={selectedHallId ?? "default-hall"}
           open={enquiryOpen}
           onClose={() => setEnquiryOpen(false)}
           halls={halls}
           initialHallId={selectedHallId}
         />
       ) : null}
+      <BanquetLightbox image={lightboxImage} onClose={() => setLightboxImage(null)} />
     </div>
   );
 }

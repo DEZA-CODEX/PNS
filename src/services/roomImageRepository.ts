@@ -59,11 +59,14 @@ async function getImagePayload(endpoint: string, collection: "room" | "dining") 
   const inFlight = imagePayloadRequests.get(endpoint);
   if (inFlight) return inFlight;
 
-  const request = apiFetch(endpoint).then(async (response) => {
+  const request = apiFetch(endpoint, { silent: true }).then(async (response) => {
     if (!response.ok) {
       throw new RoomImageRepositoryError(`${collection} images could not be loaded.`);
     }
-    const payload = (await response.json()) as HomepageImagePayload;
+    const payload = (await response.json().catch(() => null)) as HomepageImagePayload | null;
+    if (!payload || typeof payload !== "object") {
+      throw new RoomImageRepositoryError(`${collection} images returned an invalid response.`);
+    }
     const images = payload.images ?? {};
     const disabledBundledIds = payload.disabledBundledIds ?? {};
     if (!(collection in images)) {
@@ -99,12 +102,25 @@ async function patchManagedImage(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ categoryType, ...patch }),
   });
-  const body = (await response.json()) as { error?: { message?: string } };
+  const body = (await response.json().catch(() => ({}))) as {
+    detail?: string;
+    error?: { message?: string };
+  };
   if (!response.ok) {
     throw new RoomImageRepositoryError(
-      body.error?.message ?? "Image settings could not be saved to the database.",
+      body.error?.message ?? body.detail ?? "Image settings could not be saved to the database.",
     );
   }
+}
+
+function invalidateImageCaches(endpoints: string[]) {
+  for (const endpoint of endpoints) {
+    imagePayloadCache.delete(endpoint);
+  }
+}
+
+export function clearUnavailableDiningImages() {
+  unavailableDiningImageIds.clear();
 }
 
 async function getHomepageImages(): Promise<HomepageImagePayload> {
@@ -112,14 +128,25 @@ async function getHomepageImages(): Promise<HomepageImagePayload> {
 }
 
 export function refreshHomepageImages() {
-  imagePayloadCache.delete("/images/homepage");
+  clearUnavailableDiningImages();
+  invalidateImageCaches(["/images/homepage"]);
   return getHomepageImages();
 }
 
 export function refreshSectionImages(collection: "room" | "dining") {
-  const endpoint = `/images/${collection === "room" ? "rooms" : "dining"}`;
-  imagePayloadCache.delete(endpoint);
-  return getImagePayload(endpoint, collection);
+  if (collection === "dining") {
+    clearUnavailableDiningImages();
+    invalidateImageCaches(["/images/dining", "/images/about"]);
+    return getImagePayload("/images/dining", "dining");
+  }
+  invalidateImageCaches(["/images/rooms"]);
+  return getImagePayload("/images/rooms", "room");
+}
+
+export function refreshAboutImages() {
+  clearUnavailableDiningImages();
+  invalidateImageCaches(["/images/about"]);
+  return getImagePayload("/images/about", "dining");
 }
 
 function createLoadResult(): RoomImageLoadResult {
@@ -185,9 +212,10 @@ export class LocalRoomImageRepository implements RoomImageRepository {
       );
     }
     await patchManagedImage(imageId, "room", { selections: { [destination]: selected } });
-    await refreshHomepageImages();
+    invalidateImageCaches(["/images/homepage", "/images/rooms"]);
+    const updated = await this.listImages("/images/rooms");
     this.notify();
-    return this.listImages("/images/rooms");
+    return updated;
   }
 
   subscribe(listener: () => void) {
@@ -389,20 +417,19 @@ export class LocalDiningImageRepository implements DiningImageRepository {
         `At least one ${DINING_TYPE_LABELS[image.diningType]} image must remain selected for ${diningDestinationLabel(destination)}.`,
       );
     }
-    for (const destinationWithCount of ["diningPage", "diningHero"] as const) {
-      const selectedCount = categoryImages.filter(
-        (candidate) => candidate.selections[destinationWithCount],
-      ).length;
-      if (selectedCount < result.displayCounts[image.diningType][destinationWithCount]) {
+    if (!selected && (destination === "diningPage" || destination === "diningHero")) {
+      const requiredCount = result.displayCounts[image.diningType][destination];
+      if (selectedCount - 1 < requiredCount) {
         throw new DiningImageValidationError(
-          `Select at least ${result.displayCounts[image.diningType][destinationWithCount]} ${DINING_TYPE_LABELS[image.diningType]} images for the ${destinationWithCount === "diningPage" ? "Dining page" : "Dining hero"} before removing this image.`,
+          `Select at least ${requiredCount} ${DINING_TYPE_LABELS[image.diningType]} ${requiredCount === 1 ? "image" : "images"} for the ${destination === "diningPage" ? "Dining page" : "Dining hero"} before removing this image.`,
         );
       }
     }
     await patchManagedImage(imageId, "dining", { selections: { [destination]: selected } });
-    await refreshHomepageImages();
+    invalidateImageCaches(["/images/homepage", "/images/dining", "/images/about"]);
+    const updated = await this.listImages("/images/dining");
     this.notify();
-    return this.listImages("/images/dining");
+    return updated;
   }
 
   async updateDisplayCount(
@@ -439,8 +466,10 @@ export class LocalDiningImageRepository implements DiningImageRepository {
       throw new RoomImageRepositoryError(`Dining image ${image.filename} is unavailable.`);
     }
     await patchManagedImage(imageId, "dining", { displayOrder });
+    invalidateImageCaches(["/images/homepage", "/images/dining", "/images/about"]);
+    const updated = await this.listImages("/images/dining");
     this.notify();
-    return this.listImages("/images/dining");
+    return updated;
   }
 
   reportUnavailable(imageId: string) {

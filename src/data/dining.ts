@@ -1,4 +1,13 @@
+import { HOTEL_CONTACT } from "@/data/contact";
 import type { DiningType } from "@/types/roomImages";
+
+export type DiningMenuOverview = {
+  id: string;
+  label: string;
+  title: string;
+  hours: string;
+  highlights: string[];
+};
 
 export type DiningExperience = {
   id: "vrindavan" | "cloud-9" | "clinq";
@@ -10,7 +19,8 @@ export type DiningExperience = {
   features: string[];
   phone: string;
   phoneHref: string;
-  menuLinks: { label: string; href: string }[];
+  menuLinks: DiningMenuOverview[];
+  fallbackImages: string[];
   tone: "warm" | "rooftop" | "lounge";
 };
 
@@ -30,9 +40,28 @@ export const diningExperiences: DiningExperience[] = [
       "Indian and international vegetarian cuisine",
       "Family gatherings, business lunches and intimate dinners",
     ],
-    phone: "+91 75984 98603",
-    phoneHref: "tel:+917598498603",
-    menuLinks: [{ label: "Checkout our menu", href: "#vrindavan-menu" }],
+    phone: HOTEL_CONTACT.restaurants.vrindavan.phone,
+    phoneHref: HOTEL_CONTACT.restaurants.vrindavan.phoneHref,
+    menuLinks: [
+      {
+        id: "vrindavan-menu",
+        label: "View menu overview",
+        title: "Vrindavan Vegetarian Menu Highlights",
+        hours: "Lunch & Dinner · Pure Vegetarian A la Carte",
+        highlights: [
+          "Traditional South Indian tiffins, dosas & filter coffee",
+          "Wholesome North & South Indian vegetarian thalis",
+          "Freshly prepared tandoor breads, paneer & dal signatures",
+          "Indo-Chinese & continental vegetarian mains",
+          "House-made Indian sweets, fresh juices & desserts",
+        ],
+      },
+    ],
+    fallbackImages: [
+      "/asset-images/dining/vrindavan/Screenshot%202026-10-15%20183710.webp",
+      "/asset-images/dining/vrindavan/Screenshot%202026-10-15%20183721.webp",
+      "/asset-images/dining/vrindavan/Screenshot%202026-10-15%20183740.webp",
+    ],
     tone: "warm",
   },
   {
@@ -50,9 +79,28 @@ export const diningExperiences: DiningExperience[] = [
       "Multi-cuisine menu with Indian, Chinese and Continental cuisine",
       "Family outings, romantic dinners and special celebrations",
     ],
-    phone: "+91 75984 98604",
-    phoneHref: "tel:+917598498604",
-    menuLinks: [{ label: "Checkout our menu", href: "#cloud-9-menu" }],
+    phone: HOTEL_CONTACT.restaurants.cloud9.phone,
+    phoneHref: HOTEL_CONTACT.restaurants.cloud9.phoneHref,
+    menuLinks: [
+      {
+        id: "cloud-9-menu",
+        label: "View menu overview",
+        title: "Cloud 9 Rooftop Menu Highlights",
+        hours: "Breakfast, Lunch & Dinner · Buffet & A la Carte",
+        highlights: [
+          "Char-grilled tandoor & live rooftop grill selections",
+          "Regional South Indian & classic North Indian curries",
+          "Wok-tossed Asian noodles, rice & starters",
+          "Continental grills, pastas & gourmet platters",
+          "Mocktails, sundowners & chef's seasonal desserts",
+        ],
+      },
+    ],
+    fallbackImages: [
+      "/asset-images/dining/cloud9/Screenshot%202026-10-15%20184825.webp",
+      "/asset-images/dining/cloud9/Screenshot%202026-10-15%20184841.webp",
+      "/asset-images/dining/cloud9/Screenshot%202026-10-15%20184906.webp",
+    ],
     tone: "rooftop",
   },
   {
@@ -70,11 +118,40 @@ export const diningExperiences: DiningExperience[] = [
       "Light bites and snacks",
       "Social gatherings, casual meetings and relaxed evenings",
     ],
-    phone: "+91 75984 98605",
-    phoneHref: "tel:+917598498605",
+    phone: HOTEL_CONTACT.restaurants.clinq.phone,
+    phoneHref: HOTEL_CONTACT.restaurants.clinq.phoneHref,
     menuLinks: [
-      { label: "Checkout our beverage menu", href: "#clinq-beverage-menu" },
-      { label: "Checkout our bar menu", href: "#clinq-bar-menu" },
+      {
+        id: "clinq-beverage-menu",
+        label: "Beverage menu overview",
+        title: "Clinq Beverage Menu Highlights",
+        hours: "Daily · 11:00 AM to 12:00 Midnight",
+        highlights: [
+          "Signature craft cocktails & classic spirits",
+          "Curated selection of domestic & imported wines",
+          "Chilled draught & bottled beers",
+          "Zero-proof botanical mocktails & fresh coolers",
+          "Artisanal mixers, soft beverages & coffee",
+        ],
+      },
+      {
+        id: "clinq-bar-menu",
+        label: "Bar bites overview",
+        title: "Clinq Bar Bites & Small Plates",
+        hours: "Daily · 11:00 AM to 12:00 Midnight",
+        highlights: [
+          "Spiced South Indian & tandoor bar skewers",
+          "Crispy lounge platters for sharing",
+          "Chef's seasoned peanuts, fries & dips",
+          "Asian chilli starters & sliders",
+          "Hearty late-evening comfort bowls",
+        ],
+      },
+    ],
+    fallbackImages: [
+      "/asset-images/dining/clinq/Screenshot%202026-10-15%20183436.webp",
+      "/asset-images/dining/clinq/Screenshot%202026-10-15%20183457.webp",
+      "/asset-images/dining/clinq/Screenshot%202026-10-15%20183541.webp",
     ],
     tone: "lounge",
   },

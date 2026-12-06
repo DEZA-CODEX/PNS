@@ -3,10 +3,12 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import sys
-from pathlib import Path
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from fastapi import FastAPI, Request
@@ -78,12 +80,111 @@ fastapi_app.add_middleware(
 )
 
 
+_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+_UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+_NO_STORE_PREFIXES = (
+    "/api/v1/admin",
+    "/api/v1/userpage",
+    "/api/v1/hotel/admin",
+    "/api/v1/diagnostics",
+    "/convert",
+)
+
+
+def _extract_origin(value: str) -> str | None:
+    candidate = value.strip()
+    if not candidate:
+        return None
+    try:
+        parsed = urlsplit(candidate)
+    except ValueError:
+        return None
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+        return None
+    host = parsed.hostname.lower()
+    if ":" in host:
+        host = f"[{host}]"
+    port = parsed.port
+    scheme = parsed.scheme.lower()
+    if port is not None and not ((scheme == "http" and port == 80) or (scheme == "https" and port == 443)):
+        host = f"{host}:{port}"
+    return f"{scheme}://{host}"
+
+
+def _allowed_csrf_origins(request: Request) -> set[str]:
+    allowed = {origin.lower() for origin in settings.cors_origins}
+    if settings.frontend_url:
+        allowed.add(settings.frontend_url.lower())
+    self_origin = _extract_origin(f"{request.url.scheme}://{request.headers.get('host', '')}")
+    if self_origin:
+        allowed.add(self_origin)
+    forwarded_proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+    if forwarded_proto in {"http", "https"} and request.headers.get("host"):
+        proxied_origin = _extract_origin(f"{forwarded_proto}://{request.headers.get('host', '')}")
+        if proxied_origin:
+            allowed.add(proxied_origin)
+    return allowed
+
+
+def _csrf_error(request_id_value: str, message: str) -> JSONResponse:
+    response = JSONResponse(
+        {
+            "success": False,
+            "requestId": request_id_value,
+            "error": {"code": "csrf_failed", "message": message},
+        },
+        status_code=403,
+    )
+    response.headers["X-Request-ID"] = request_id_value
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 @fastapi_app.middleware("http")
 async def request_context(request: Request, call_next):
-    request_id_value = request.headers.get("x-request-id", "").strip() or str(uuid4())
+    raw_request_id = request.headers.get("x-request-id", "").strip()
+    request_id_value = raw_request_id if _REQUEST_ID_RE.fullmatch(raw_request_id) else str(uuid4())
     request.state.request_id = request_id_value
+
+    if request.method.upper() in _UNSAFE_METHODS:
+        origin_header = request.headers.get("origin")
+        referer_header = request.headers.get("referer")
+        allowed_origins = _allowed_csrf_origins(request)
+        if origin_header is not None:
+            normalized_origin = _extract_origin(origin_header)
+            if not normalized_origin or normalized_origin not in allowed_origins:
+                return _csrf_error(request_id_value, "Cross-origin request rejected.")
+        elif referer_header:
+            normalized_referer = _extract_origin(referer_header)
+            if not normalized_referer or normalized_referer not in allowed_origins:
+                return _csrf_error(request_id_value, "Cross-origin referer rejected.")
+
+        has_session_cookie = bool(request.cookies.get(settings.session_cookie_name))
+        if has_session_cookie:
+            has_csrf_header = bool(
+                request.headers.get("x-requested-with", "").strip()
+                or request.headers.get("x-csrf-token", "").strip()
+            )
+            content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+            is_json_preflighted = content_type == "application/json"
+            if not (has_csrf_header or is_json_preflighted):
+                return _csrf_error(
+                    request_id_value,
+                    "Missing required CSRF protection header for cookie-authenticated request.",
+                )
+
     response = await call_next(request)
     response.headers["X-Request-ID"] = request_id_value
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    if settings.app_env.lower() == "production" or request.url.scheme == "https":
+        response.headers.setdefault(
+            "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
+        )
+    if request.url.path.startswith(_NO_STORE_PREFIXES):
+        response.headers["Cache-Control"] = "no-store"
     return response
 
 
@@ -104,7 +205,7 @@ async def handle_api_error(request: Request, error: APIError) -> JSONResponse:
         "success": False,
         "error": {"code": error.code, "message": message},
     }
-    if request.url.path.startswith("/api/v1/admin/"):
+    if request.url.path.startswith(("/api/v1/admin/", "/api/v1/hotel/admin/")):
         content["requestId"] = request_id_value
     return JSONResponse(content, status_code=error.status_code)
 
@@ -132,7 +233,7 @@ async def handle_validation_error(
         "success": False,
         "error": {"code": "validation", "message": message},
     }
-    if request.url.path.startswith("/api/v1/admin/") or is_userpage:
+    if request.url.path.startswith(("/api/v1/admin/", "/api/v1/hotel/admin/")) or is_userpage:
         content["requestId"] = request_id_value
     return JSONResponse(content, status_code=422 if is_userpage else 400)
 
@@ -199,11 +300,7 @@ async def handle_unexpected_error(request: Request, error: Exception) -> JSONRes
             "requestId": getattr(request.state, "request_id", None),
             "error": {
                 "code": "internal_error",
-                "message": (
-                    "Something went wrong while processing your request. Please try again."
-                    if is_userpage
-                    else "Something went wrong while processing your request. Please try again."
-                ),
+                "message": "Something went wrong while processing your request. Please try again.",
             },
         },
         status_code=500,
@@ -225,7 +322,6 @@ async def api_health():
     return {
         "status": "ok",
         "application": fastapi_app.title,
-        "environment": settings.app_env,
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "api": "available",
     }
@@ -233,11 +329,25 @@ async def api_health():
 
 @fastapi_app.get("/test", response_class=HTMLResponse, include_in_schema=False)
 async def diagnostics_dashboard():
-    backend_url = json.dumps(settings.backend_public_url)
+    if settings.app_env.lower() == "production" and not settings.diagnostics_token:
+        return JSONResponse(
+            {
+                "success": False,
+                "error": {"code": "not_found", "message": "Not found."},
+            },
+            status_code=404,
+        )
+    backend_url = json.dumps(settings.backend_public_url).replace("<", "\\u003c")
     page = DIAGNOSTICS_DASHBOARD.replace(
         "const backendBase='';", f"const backendBase={backend_url};"
     )
-    return HTMLResponse(page)
+    response = HTMLResponse(page)
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+        "connect-src 'self' https: http:; frame-ancestors 'none'; object-src 'none'; base-uri 'self'"
+    )
+    return response
 
 
 @fastapi_app.get("/api/health/ready")
@@ -259,7 +369,7 @@ async def api_ready_health():
     except Exception:
         logger.warning("Readiness Redis check failed.")
         redis_ready = False
-    if settings.redis_url and redis_ready is None:
+    if settings.is_upstash_redis_configured and redis_ready is None:
         redis_ready = False
     ready = database_ready and redis_ready is not False
     return JSONResponse(
@@ -291,6 +401,9 @@ app = CORSMiddleware(
     allow_headers=[
         "Content-Type",
         "Authorization",
+        "Idempotency-Key",
+        "X-Requested-With",
+        "X-CSRF-Token",
         "X-Request-ID",
         "X-PNS-Diagnostics-Token",
         "X-PNS-Diagnostic-Probe",

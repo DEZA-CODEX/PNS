@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
+import Link from "next/link";
 import {
   ArrowRight,
   ArrowUpRight,
@@ -24,10 +25,17 @@ import { Footer } from "@/sections/Footer";
 import { BookingPanel } from "@/components/BookingPanel";
 import { pauseSmoothScroll, resumeSmoothScroll, smoothScrollTo } from "@/components/SmoothScroll";
 import type { BookingDetails } from "@/home/components/Booking/BookingWidget";
-import { galleryImages, type GalleryCategory, type GalleryImage } from "@/data/gallery";
+import {
+  fallbackDiningGalleryImages,
+  fallbackRoomGalleryImages,
+  galleryImages,
+  type GalleryCategory,
+  type GalleryImage,
+} from "@/data/gallery";
 import { useRoomImages } from "@/hooks/useRoomImages";
 import { useDiningImages } from "@/hooks/useDiningImages";
 import { useDialogAccessibility } from "@/hooks/useDialogAccessibility";
+import { safePublicImageUrl } from "@/lib/utils";
 import { DINING_TYPES, DINING_TYPE_LABELS, ROOM_TYPES, ROOM_TYPE_LABELS } from "@/types/roomImages";
 import { diningImageRepository } from "@/services/roomImageRepository";
 
@@ -172,15 +180,13 @@ function GalleryCard({
   onImageError: (image: GalleryImage) => void;
 }) {
   const [loaded, setLoaded] = useState(false);
-  const imgRef = useRef<HTMLImageElement | null>(null);
   const sizeClass =
     layoutMode === "editorial" ? getEditorialCardClass(index, total) : "aspect-[4/3] lg:col-span-4";
-
-  useEffect(() => {
-    if (imgRef.current?.complete && imgRef.current.naturalWidth > 0) {
+  const imgRefCallback = useCallback((node: HTMLImageElement | null) => {
+    if (node?.complete && node.naturalWidth > 0) {
       setLoaded(true);
     }
-  }, [image.src]);
+  }, []);
 
   return (
     <button
@@ -194,7 +200,7 @@ function GalleryCard({
     >
       <div className="gallery-card-media absolute inset-0 overflow-hidden bg-[#051838]">
         <img
-          ref={imgRef}
+          ref={imgRefCallback}
           src={image.src}
           alt={image.alt}
           loading={priority ? "eager" : "lazy"}
@@ -488,7 +494,6 @@ export function Gallery() {
   const [booking, setBooking] = useState(false);
   const [reelIndex, setReelIndex] = useState(0);
   const [reelPaused, setReelPaused] = useState(false);
-  const [failedIds, setFailedIds] = useState<Set<string>>(() => new Set());
 
   const pageRef = useRef<HTMLDivElement>(null);
   const morphSectionRef = useRef<HTMLElement>(null);
@@ -499,37 +504,61 @@ export function Gallery() {
   const { images: roomGalleryImages } = useRoomImages("gallery");
   const { images: diningGalleryImages } = useDiningImages("gallery");
 
-  const roomImages = useMemo<GalleryImage[]>(
+  const sourceSignature = useMemo(
     () =>
-      roomGalleryImages
-        .filter((image) => !failedIds.has(image.id))
-        .map((image) => ({
-          id: image.id,
-          src: image.url,
-          title: `${ROOM_TYPE_LABELS[image.roomType]} room`,
-          subtitle: image.altText,
-          category: "Rooms",
-          alt: image.altText,
-          roomType: image.roomType,
-        })),
-    [roomGalleryImages, failedIds],
+      `${roomGalleryImages.map((image) => image.id).join(",")}::${diningGalleryImages.map((image) => image.id).join(",")}`,
+    [roomGalleryImages, diningGalleryImages],
+  );
+  const [failedState, setFailedState] = useState<{ key: string; ids: string[] }>({
+    key: "",
+    ids: [],
+  });
+  const failedIds = useMemo(
+    () => new Set(failedState.key === sourceSignature ? failedState.ids : []),
+    [failedState, sourceSignature],
   );
 
-  const diningImages = useMemo<GalleryImage[]>(
-    () =>
-      diningGalleryImages
-        .filter((image) => !failedIds.has(image.id))
-        .map((image) => ({
+  const roomImages = useMemo<GalleryImage[]>(() => {
+    const managed = roomGalleryImages.flatMap((image) => {
+      if (failedIds.has(image.id)) return [];
+      const src = safePublicImageUrl(image.url);
+      if (!src) return [];
+      return [
+        {
           id: image.id,
-          src: image.url,
+          src,
+          title: `${ROOM_TYPE_LABELS[image.roomType]} room`,
+          subtitle: image.altText,
+          category: "Rooms" as const,
+          alt: image.altText,
+          roomType: image.roomType,
+        },
+      ];
+    });
+    if (managed.length > 0) return managed;
+    return fallbackRoomGalleryImages.filter((image) => !failedIds.has(image.id));
+  }, [roomGalleryImages, failedIds]);
+
+  const diningImages = useMemo<GalleryImage[]>(() => {
+    const managed = diningGalleryImages.flatMap((image) => {
+      if (failedIds.has(image.id)) return [];
+      const src = safePublicImageUrl(image.url);
+      if (!src) return [];
+      return [
+        {
+          id: image.id,
+          src,
           title: `${DINING_TYPE_LABELS[image.diningType]} dining`,
           subtitle: image.altText,
-          category: "Dining",
+          category: "Dining" as const,
           alt: image.altText,
           diningType: image.diningType,
-        })),
-    [diningGalleryImages, failedIds],
-  );
+        },
+      ];
+    });
+    if (managed.length > 0) return managed;
+    return fallbackDiningGalleryImages.filter((image) => !failedIds.has(image.id));
+  }, [diningGalleryImages, failedIds]);
 
   const staticImages = useMemo<GalleryImage[]>(
     () => galleryImages.filter((image) => !failedIds.has(image.id)),
@@ -666,27 +695,37 @@ export function Gallery() {
     [activeIndex, visibleImages],
   );
 
-  const handleImageError = useCallback((image: GalleryImage) => {
-    setFailedIds((current) => {
-      if (current.has(image.id)) return current;
-      const next = new Set(current);
-      next.add(image.id);
-      return next;
-    });
-    if (image.diningType) {
-      diningImageRepository.reportUnavailable(image.id);
-    }
-    setActiveId((current) => (current === image.id ? null : current));
-  }, []);
+  const handleImageError = useCallback(
+    (image: GalleryImage) => {
+      setFailedState((current) => {
+        const ids = current.key === sourceSignature ? current.ids : [];
+        if (ids.includes(image.id)) return current;
+        return { key: sourceSignature, ids: [...ids, image.id] };
+      });
+      if (image.diningType && !image.id.startsWith("fallback-")) {
+        diningImageRepository.reportUnavailable(image.id);
+      }
+      setActiveId((current) => {
+        if (current !== image.id) return current;
+        const failedIndex = visibleImages.findIndex((item) => item.id === image.id);
+        const remaining = visibleImages.filter((item) => item.id !== image.id);
+        if (remaining.length === 0) return null;
+        const nextItem = remaining[failedIndex >= 0 ? failedIndex % remaining.length : 0];
+        return nextItem?.id ?? null;
+      });
+    },
+    [sourceSignature, visibleImages],
+  );
 
   // Pause global Lenis & lock scroll while Lightbox is open
   useEffect(() => {
     if (!activeImage) return;
     pauseSmoothScroll();
+    const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     return () => {
       resumeSmoothScroll();
-      document.body.style.overflow = "";
+      document.body.style.overflow = previousOverflow;
     };
   }, [activeImage]);
 
@@ -1084,27 +1123,6 @@ export function Gallery() {
         );
       });
 
-      // Lightweight kinetic scroll-velocity skew on the gallery grid (pure GPU, zero layout reads)
-      const gridEl = kineticGridRef.current;
-      if (gridEl) {
-        const skewTo = gsap.quickTo(gridEl, "skewY", {
-          duration: 0.45,
-          ease: "power3.out",
-        });
-
-        ScrollTrigger.create({
-          trigger: gridEl,
-          start: "top bottom",
-          end: "bottom top",
-          onUpdate: (self) => {
-            const rawSkew = self.getVelocity() / -650;
-            const clamped = Math.max(-2.2, Math.min(2.2, rawSkew));
-            skewTo(clamped);
-          },
-          onLeave: () => skewTo(0),
-          onLeaveBack: () => skewTo(0),
-        });
-      }
     }, root);
 
     ScrollTrigger.refresh();
@@ -1114,6 +1132,35 @@ export function Gallery() {
       ctx.revert();
     };
   }, []);
+
+  const hasChapters = chapters.length > 0;
+  useEffect(() => {
+    const gridEl = kineticGridRef.current;
+    if (!hasChapters || !gridEl || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      return;
+    }
+    gsap.registerPlugin(ScrollTrigger);
+    const skewTo = gsap.quickTo(gridEl, "skewY", {
+      duration: 0.45,
+      ease: "power3.out",
+    });
+    const trigger = ScrollTrigger.create({
+      trigger: gridEl,
+      start: "top bottom",
+      end: "bottom top",
+      onUpdate: (self) => {
+        const rawSkew = self.getVelocity() / -650;
+        const clamped = Math.max(-2.2, Math.min(2.2, rawSkew));
+        skewTo(clamped);
+      },
+      onLeave: () => skewTo(0),
+      onLeaveBack: () => skewTo(0),
+    });
+    return () => {
+      trigger.kill();
+      gsap.set(gridEl, { clearProps: "skewY" });
+    };
+  }, [hasChapters]);
 
   // Exhibition chapter & card reveals (pure GPU transform + opacity — zero lag)
   const visibleSignature = useMemo(
@@ -1269,24 +1316,24 @@ export function Gallery() {
                 className="order-2 flex flex-col justify-between gap-6 lg:pointer-events-none lg:absolute lg:inset-0 lg:z-30 lg:order-none lg:py-3"
               >
                 {/* Crisp Two-Line Monumental Headline (Sized to fit cleanly above morphed card on all laptops) */}
-                <div className="max-w-3xl">
-                  <div className="overflow-hidden">
-                    <h1
-                      data-lusion-headline-line
-                      className="font-display text-[clamp(2.4rem,min(5.6vw,8.6vh),5.4rem)] leading-[0.9] tracking-[-0.025em] text-ink lg:whitespace-nowrap"
-                    >
-                      Timeless Spaces,
-                    </h1>
-                  </div>
-                  <div className="overflow-hidden">
+                <h1 className="max-w-3xl font-display text-[clamp(2.4rem,min(5.6vw,8.6vh),5.4rem)] tracking-[-0.025em] text-ink">
+                  <span className="block overflow-hidden">
                     <span
                       data-lusion-headline-line
-                      className="block font-display text-[clamp(2.4rem,min(5.6vw,8.6vh),5.4rem)] leading-[0.94] tracking-[-0.025em] text-ink lg:whitespace-nowrap"
+                      className="block leading-[0.9] lg:whitespace-nowrap"
+                    >
+                      Timeless Spaces,{" "}
+                    </span>
+                  </span>
+                  <span className="block overflow-hidden">
+                    <span
+                      data-lusion-headline-line
+                      className="block leading-[0.94] lg:whitespace-nowrap"
                     >
                       Brought to <span className="italic text-gold">Light.</span>
                     </span>
-                  </div>
-                </div>
+                  </span>
+                </h1>
 
                 {/* Right-Column Editorial Copy + Lusion Magnetic Dot-Pill CTA */}
                 <div className="lg:pointer-events-auto lg:ml-auto lg:mt-auto lg:w-[46%] lg:pb-8 lg:pr-6">
@@ -1368,6 +1415,7 @@ export function Gallery() {
                         width={1600}
                         height={1000}
                         aria-hidden={!isCurrent}
+                        onError={() => handleImageError(slide)}
                         className={`gallery-hero-slide absolute inset-0 size-full object-cover ${
                           isCurrent ? "is-active" : ""
                         }`}
@@ -1452,7 +1500,7 @@ export function Gallery() {
                 {reelSlides.length > 1 ? (
                   <div className="gallery-hero-progress" aria-hidden="true">
                     <span
-                      key={`${safeReelIndex}-${reelPaused ? "paused" : "play"}`}
+                      key={safeReelIndex}
                       className={`gallery-hero-progress-fill ${reelPaused ? "is-paused" : ""}`}
                     />
                   </div>
@@ -1518,15 +1566,37 @@ export function Gallery() {
                 role="tablist"
                 aria-label="Gallery categories"
               >
-                {categories.map((item) => {
+                {categories.map((item, tabIndex) => {
                   const isActive = category === item;
                   const count = categoryCounts[item];
                   return (
                     <button
                       key={item}
+                      id={`gallery-tab-${item}`}
                       type="button"
                       role="tab"
                       aria-selected={isActive}
+                      aria-controls="gallery-tabpanel"
+                      tabIndex={isActive ? 0 : -1}
+                      onKeyDown={(event) => {
+                        let nextIndex: number | null = null;
+                        if (event.key === "ArrowRight") {
+                          nextIndex = (tabIndex + 1) % categories.length;
+                        } else if (event.key === "ArrowLeft") {
+                          nextIndex = (tabIndex - 1 + categories.length) % categories.length;
+                        } else if (event.key === "Home") {
+                          nextIndex = 0;
+                        } else if (event.key === "End") {
+                          nextIndex = categories.length - 1;
+                        }
+                        if (nextIndex === null) return;
+                        event.preventDefault();
+                        const nextCategory = categories[nextIndex]!;
+                        hasInteractedFilterRef.current = true;
+                        setCategory(nextCategory);
+                        setActiveId(null);
+                        document.getElementById(`gallery-tab-${nextCategory}`)?.focus();
+                      }}
                       onClick={() => {
                         hasInteractedFilterRef.current = true;
                         setCategory(item);
@@ -1593,6 +1663,9 @@ export function Gallery() {
           {/* Exhibition Chapters with Scroll-Velocity Kinetic Skew */}
           <div
             ref={collectionRef}
+            id="gallery-tabpanel"
+            role="tabpanel"
+            aria-labelledby={`gallery-tab-${category}`}
             className="relative z-10 mx-auto mt-14 max-w-[1440px] px-6 lg:mt-16 lg:px-12"
           >
             {chapters.length === 0 ? (
@@ -1762,35 +1835,26 @@ export function Gallery() {
             </div>
 
             {/* Monumental 3-Line Editorial Statement Over the Looping Ribbon (Lusion 00:08–00:09) */}
-            <div
+            <h2
               data-lusion-lower-heading
-              className="mx-auto mt-10 max-w-5xl py-8 text-left lg:mt-16 lg:py-16"
+              className="mx-auto mt-10 max-w-5xl py-8 text-left font-display text-[clamp(2.8rem,7.2vw,6.8rem)] tracking-[-0.025em] text-ink lg:mt-16 lg:py-16"
             >
-              <div className="overflow-hidden">
-                <h2
-                  data-lusion-lower-line
-                  className="font-display text-[clamp(2.8rem,7.2vw,6.8rem)] leading-[0.9] tracking-[-0.025em] text-ink"
-                >
-                  Where Every Space
-                </h2>
-              </div>
-              <div className="overflow-hidden">
-                <span
-                  data-lusion-lower-line
-                  className="block font-display text-[clamp(2.8rem,7.2vw,6.8rem)] leading-[0.92] tracking-[-0.025em] text-ink"
-                >
-                  Becomes an <span className="italic text-[#051838]">Immersive</span>
+              <span className="block overflow-hidden">
+                <span data-lusion-lower-line className="block leading-[0.9]">
+                  Where Every Space{" "}
                 </span>
-              </div>
-              <div className="overflow-hidden">
-                <span
-                  data-lusion-lower-line
-                  className="block font-display text-[clamp(2.8rem,7.2vw,6.8rem)] leading-[0.94] tracking-[-0.025em] text-ink"
-                >
+              </span>
+              <span className="block overflow-hidden">
+                <span data-lusion-lower-line className="block leading-[0.92]">
+                  Becomes an <span className="italic text-[#051838]">Immersive</span>{" "}
+                </span>
+              </span>
+              <span className="block overflow-hidden">
+                <span data-lusion-lower-line className="block leading-[0.94]">
                   Experience.
                 </span>
-              </div>
-            </div>
+              </span>
+            </h2>
 
             {/* Asymmetric Sculpted Showcase Frame + Craft Story Split (Lusion 00:10) */}
             <div
@@ -1821,6 +1885,10 @@ export function Gallery() {
                     decoding="async"
                     width={1400}
                     height={900}
+                    onError={() => {
+                      const target = allImages[1] ?? allImages[0];
+                      if (target) handleImageError(target);
+                    }}
                     className="size-full object-cover transition-transform duration-[900ms] ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:scale-[1.05]"
                   />
                   <div
@@ -1870,12 +1938,12 @@ export function Gallery() {
                     </span>
                     <span className="lusion-dot-pill-label">Reserve Your Stay</span>
                   </button>
-                  <a href="/rooms" className="lusion-dot-pill">
+                  <Link href="/rooms" className="lusion-dot-pill">
                     <span className="lusion-dot-pill-dot" aria-hidden="true">
                       <ArrowUpRight className="lusion-dot-pill-arrow size-3.5" />
                     </span>
                     <span className="lusion-dot-pill-label">Explore Rooms</span>
-                  </a>
+                  </Link>
                 </div>
               </div>
             </div>
@@ -1904,12 +1972,12 @@ export function Gallery() {
                 </span>
                 <span className="lusion-dot-pill-label">Book Your Stay</span>
               </button>
-              <a
+              <Link
                 href="/rooms"
                 className="luxury-button-ghost editorial-panel-button inline-flex items-center gap-2 rounded-full px-7 py-3.5"
               >
                 Explore rooms <ArrowUpRight className="size-4" aria-hidden="true" />
-              </a>
+              </Link>
             </div>
           </div>
         </section>

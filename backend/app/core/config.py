@@ -45,16 +45,16 @@ class Settings(BaseSettings):
         default=False, validation_alias="SUPABASE_STORAGE_PUBLIC"
     )
     database_pool_size: int = Field(
-        default=1,
+        default=5,
         validation_alias="PNS_DATABASE_POOL_SIZE",
         gt=0,
-        le=10,
+        le=20,
     )
     database_max_overflow: int = Field(
-        default=0,
+        default=5,
         validation_alias="PNS_DATABASE_MAX_OVERFLOW",
         ge=0,
-        le=10,
+        le=20,
     )
     database_pool_recycle_seconds: int = Field(
         default=300,
@@ -95,7 +95,13 @@ class Settings(BaseSettings):
         default=5.0, validation_alias="PNS_REDIS_TIMEOUT_SECONDS", gt=0, le=10
     )
     image_cache_ttl_seconds: int = Field(
-        default=300, validation_alias="PNS_IMAGE_CACHE_TTL_SECONDS", gt=0
+        default=300, validation_alias="PNS_IMAGE_CACHE_TTL_SECONDS", gt=0, le=3000
+    )
+    trusted_proxy_hops: int = Field(
+        default=0, validation_alias="PNS_TRUSTED_PROXY_HOPS", ge=0, le=10
+    )
+    hotel_timezone: str = Field(
+        default="Asia/Kolkata", validation_alias="PNS_HOTEL_TIMEZONE"
     )
     celery_task_time_limit_seconds: int = Field(
         default=900, validation_alias="PNS_CELERY_TASK_TIME_LIMIT_SECONDS", gt=0
@@ -151,7 +157,7 @@ class Settings(BaseSettings):
         gt=0,
     )
     converter_max_file_bytes: int = Field(
-        default=8 * 1024 * 1024,
+        default=6 * 1024 * 1024,
         validation_alias="PNS_CONVERTER_MAX_FILE_BYTES",
         gt=0,
     )
@@ -268,9 +274,24 @@ class Settings(BaseSettings):
         if isinstance(values, dict):
             secure_keys = {"secure_cookies", "PNS_SECURE_COOKIES"}
             if not any(key in values for key in secure_keys):
-                app_env = values.get("app_env", values.get("APP_ENV", os.getenv("APP_ENV", "")))
-                values["secure_cookies"] = str(app_env).lower() == "production"
+                app_env = str(
+                    values.get("app_env", values.get("APP_ENV", os.getenv("APP_ENV", "")))
+                ).strip().lower()
+                values["secure_cookies"] = bool(app_env) and app_env not in {
+                    "development",
+                    "dev",
+                    "local",
+                    "test",
+                }
         return values
+
+    @property
+    def is_upstash_redis_configured(self) -> bool:
+        return bool(
+            self.redis_enabled
+            and self.upstash_redis_rest_url
+            and self.upstash_redis_rest_token
+        )
 
     @model_validator(mode="after")
     def normalize_settings(self) -> Settings:
@@ -354,31 +375,44 @@ def database_url_for_asyncpg(url: str) -> str:
         raise ValueError("DATABASE_URL must be a PostgreSQL connection URL.")
     query = parse_qsl(parts.query, keep_blank_values=True)
     asyncpg_query: list[tuple[str, str]] = []
+    seen_ssl = False
     for key, value in query:
         normalized_key = key.lower()
-        if normalized_key == "sslmode":
-            asyncpg_query.append(("ssl", value))
+        if normalized_key in {"sslmode", "ssl"}:
+            if not seen_ssl and value:
+                asyncpg_query.append(("ssl", value))
+                seen_ssl = True
         elif normalized_key in {
-            "sslrootcert",
-            "sslcert",
-            "sslkey",
-            "application_name",
-            "connect_timeout",
-            "options",
-            "target_session_attrs",
-            "channel_binding",
-            "tcp_user_timeout",
-            "keepalives",
-            "keepalives_idle",
-            "keepalives_interval",
-            "keepalives_count",
+            "prepared_statement_cache_size",
+            "statement_cache_size",
+            "command_timeout",
+            "timeout",
+            "direct_tls",
         }:
             asyncpg_query.append((normalized_key, value))
-        elif normalized_key not in {"pgbouncer", "pooler"}:
-            asyncpg_query.append((key, value))
     return urlunsplit(
         parts._replace(
             scheme="postgresql+asyncpg",
             query=urlencode(asyncpg_query),
         )
     )
+
+
+def asyncpg_connect_args(url: str) -> dict[str, Any]:
+    parts = urlsplit(url)
+    args: dict[str, Any] = {}
+    server_settings: dict[str, str] = {}
+    for key, value in parse_qsl(parts.query, keep_blank_values=False):
+        normalized_key = key.lower()
+        if normalized_key == "application_name":
+            server_settings["application_name"] = value
+        elif normalized_key == "connect_timeout":
+            try:
+                parsed_timeout = float(value)
+            except ValueError:
+                continue
+            if parsed_timeout > 0:
+                args["timeout"] = parsed_timeout
+    if server_settings:
+        args["server_settings"] = server_settings
+    return args

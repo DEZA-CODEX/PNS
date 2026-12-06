@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Instagram, MapPin, Phone, X } from "lucide-react";
 import { pauseSmoothScroll, resumeSmoothScroll } from "@/components/SmoothScroll";
+import { HOTEL_CONTACT } from "@/data/contact";
 import { useDialogAccessibility } from "@/hooks/useDialogAccessibility";
 
 export function ContactPanel({ open, onClose }: { open: boolean; onClose: () => void }) {
@@ -23,6 +24,7 @@ export function ContactPanel({ open, onClose }: { open: boolean; onClose: () => 
       inert={!open}
     >
       <button
+        type="button"
         aria-label="Dismiss contact panel"
         onClick={onClose}
         className="absolute inset-0 backdrop-blur-sm"
@@ -39,6 +41,7 @@ export function ContactPanel({ open, onClose }: { open: boolean; onClose: () => 
         }`}
       >
         <button
+          type="button"
           aria-label="Close contact details"
           onClick={onClose}
           className="absolute right-5 top-5 text-cream/70 transition-colors hover:text-gold"
@@ -51,24 +54,45 @@ export function ContactPanel({ open, onClose }: { open: boolean; onClose: () => 
         </h2>
         <div className="gold-rule mt-5" />
 
-        <div className="mt-7 grid gap-8 lg:grid-cols-[0.8fr_1.2fr]">
+        <div className="mt-7 grid gap-8 lg:grid-cols-[0.85fr_1.15fr]">
           <div className="space-y-5 text-sm text-foreground">
             <a
-              href="tel:+914162222222"
+              href={HOTEL_CONTACT.reservationsPhoneHref}
               className="flex items-start gap-3 transition-colors hover:text-gold"
             >
               <Phone className="mt-0.5 size-4 shrink-0 text-gold" />
               <span>
                 <strong className="block text-xs uppercase tracking-[0.16em] text-foreground">
-                  Phone
+                  Reservations
                 </strong>
-                +91 416 222 2222
+                {HOTEL_CONTACT.reservationsPhone}
               </span>
             </a>
+            <div className="flex items-start gap-3">
+              <Phone className="mt-0.5 size-4 shrink-0 text-gold" />
+              <span>
+                <strong className="block text-xs uppercase tracking-[0.16em] text-foreground">
+                  Front Desk
+                </strong>
+                <a
+                  href={HOTEL_CONTACT.landlinePrimaryHref}
+                  className="transition-colors hover:text-gold"
+                >
+                  {HOTEL_CONTACT.landlinePrimary}
+                </a>{" "}
+                /{" "}
+                <a
+                  href={HOTEL_CONTACT.landlineSecondaryHref}
+                  className="transition-colors hover:text-gold"
+                >
+                  {HOTEL_CONTACT.landlineSecondary}
+                </a>
+              </span>
+            </div>
             <a
-              href="https://wa.me/914162222222"
+              href={HOTEL_CONTACT.whatsappHref}
               target="_blank"
-              rel="noreferrer"
+              rel="noopener noreferrer"
               className="flex items-start gap-3 transition-colors hover:text-gold"
             >
               <span className="mt-0.5 flex size-4 items-center justify-center rounded-full bg-gold text-[0.55rem] font-bold text-primary-foreground">
@@ -82,7 +106,7 @@ export function ContactPanel({ open, onClose }: { open: boolean; onClose: () => 
               </span>
             </a>
             <a
-              href="mailto:stay@pnsnakshatra.com"
+              href={HOTEL_CONTACT.emailHref}
               className="flex items-start gap-3 transition-colors hover:text-gold"
             >
               <span className="mt-0.5 text-gold">@</span>
@@ -90,7 +114,7 @@ export function ContactPanel({ open, onClose }: { open: boolean; onClose: () => 
                 <strong className="block text-xs uppercase tracking-[0.16em] text-foreground">
                   Email
                 </strong>
-                stay@pnsnakshatra.com
+                <span className="break-all">{HOTEL_CONTACT.email}</span>
               </span>
             </a>
             <div className="flex items-start gap-3">
@@ -99,36 +123,27 @@ export function ContactPanel({ open, onClose }: { open: boolean; onClose: () => 
                 <strong className="block text-xs uppercase tracking-[0.16em] text-foreground">
                   Address
                 </strong>
-                Katpadi Road, Vellore 632004, Tamil Nadu
+                {HOTEL_CONTACT.fullAddress}
               </span>
             </div>
             <div className="flex items-center gap-4 pt-1">
               <a
-                href="https://www.instagram.com/"
+                href={HOTEL_CONTACT.social.instagram}
                 target="_blank"
-                rel="noreferrer"
+                rel="noopener noreferrer"
                 aria-label="Instagram"
                 className="text-gold transition-colors hover:text-foreground"
               >
                 <Instagram className="size-5" />
               </a>
               <a
-                href="https://www.facebook.com/"
+                href={HOTEL_CONTACT.social.facebook}
                 target="_blank"
-                rel="noreferrer"
+                rel="noopener noreferrer"
                 aria-label="Facebook"
                 className="text-sm font-bold text-gold transition-colors hover:text-foreground"
               >
                 f
-              </a>
-              <a
-                href="https://www.linkedin.com/"
-                target="_blank"
-                rel="noreferrer"
-                aria-label="LinkedIn"
-                className="text-sm font-bold text-gold transition-colors hover:text-foreground"
-              >
-                in
               </a>
             </div>
           </div>
@@ -136,8 +151,8 @@ export function ContactPanel({ open, onClose }: { open: boolean; onClose: () => 
           <div className="min-h-[260px] overflow-hidden border border-border bg-card/30">
             {mapLoaded ? (
               <iframe
-                title="PNS Nakshatra location map"
-                src="https://www.google.com/maps?q=Katpadi%20Road%2C%20Vellore%20632004&output=embed"
+                title="Hotel PNS Nakshatra location map"
+                src={HOTEL_CONTACT.mapsEmbedUrl}
                 className="h-full min-h-[260px] w-full border-0"
                 loading="lazy"
                 referrerPolicy="no-referrer-when-downgrade"
@@ -145,7 +160,7 @@ export function ContactPanel({ open, onClose }: { open: boolean; onClose: () => 
             ) : (
               <div className="flex min-h-[260px] flex-col items-center justify-center gap-3 p-6 text-center">
                 <MapPin className="size-6 text-gold" aria-hidden="true" />
-                <p className="text-sm text-foreground">Katpadi Road, Vellore 632004, Tamil Nadu</p>
+                <p className="text-sm text-foreground">{HOTEL_CONTACT.shortAddress}</p>
                 <button
                   type="button"
                   onClick={() => setMapLoaded(true)}
@@ -154,9 +169,9 @@ export function ContactPanel({ open, onClose }: { open: boolean; onClose: () => 
                   Load interactive map
                 </button>
                 <a
-                  href="https://www.google.com/maps?q=Katpadi%20Road%2C%20Vellore%20632004"
+                  href={HOTEL_CONTACT.mapsShareUrl}
                   target="_blank"
-                  rel="noreferrer"
+                  rel="noopener noreferrer"
                   className="text-link"
                 >
                   Open in Google Maps

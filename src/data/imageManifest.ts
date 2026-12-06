@@ -1,36 +1,19 @@
 import type { StaticImageData } from "next/image";
 import heroHotel from "@/assets/hero-bg/hero-hotel.jpg";
+import heroBgImage from "@/assets/hero-bg/image.webp";
+import heroBgScreenshot from "@/assets/hero-bg/Screenshot 2026-10-15 184715.png";
+import heroCard1 from "@/assets/hero-container-img/Screenshot 2026-10-15 185103.webp";
+import heroCard2 from "@/assets/hero-container-img/Screenshot 2026-10-15 185155.webp";
+import heroCard3 from "@/assets/hero-container-img/Screenshot 2026-10-15 185245.webp";
+import heroCard4 from "@/assets/hero-container-img/Screenshot 2026-10-15 185305.webp";
+import heroCard5 from "@/assets/hero-container-img/Screenshot 2026-10-15 185401.webp";
 
-type ImageModule = { default: StaticImageData };
-
-const imagePatterns = [
-  "../assets/hero-bg/*.avif",
-  "../assets/hero-bg/*.gif",
-  "../assets/hero-bg/*.jpeg",
-  "../assets/hero-bg/*.jpg",
-  "../assets/hero-bg/*.png",
-  "../assets/hero-bg/*.webp",
-  "../assets/hero-container-img/*.avif",
-  "../assets/hero-container-img/*.gif",
-  "../assets/hero-container-img/*.jpeg",
-  "../assets/hero-container-img/*.jpg",
-  "../assets/hero-container-img/*.png",
-  "../assets/hero-container-img/*.webp",
-];
-
-const images = import.meta.glob<ImageModule>(imagePatterns, { eager: true });
-
-function getImages(folder: "hero-bg" | "hero-container-img") {
-  const folderPath = `../assets/${folder}/`;
-
-  return Object.entries(images)
-    .filter(([path]) => path.startsWith(folderPath))
-    .map(([, image]) => image.default);
-}
-
-export const heroImageManifest = {
-  hero_background: getImages("hero-bg"),
-  hero_container: getImages("hero-container-img"),
+export const heroImageManifest: {
+  hero_background: StaticImageData[];
+  hero_container: StaticImageData[];
+} = {
+  hero_background: [heroHotel, heroBgImage, heroBgScreenshot],
+  hero_container: [heroCard1, heroCard2, heroCard3, heroCard4, heroCard5],
 };
 
 export const heroHotelImage = heroHotel;

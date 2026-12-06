@@ -2,11 +2,17 @@ from __future__ import annotations
 
 import logging
 import ssl
+import sys
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from celery import Celery
 from celery.schedules import crontab
 from kombu import Queue
+
+repository_root = str(Path(__file__).resolve().parents[2])
+if repository_root not in sys.path:
+    sys.path.insert(0, repository_root)
 
 from app.core.config import get_settings
 
@@ -34,13 +40,20 @@ def broker_ssl_options(url: str | None) -> dict[str, object] | None:
     return {"ssl_cert_reqs": ssl.CERT_REQUIRED}
 
 
+_local_envs = {"development", "dev", "local", "test"}
+default_broker = (
+    "redis://localhost:6379/0" if settings.app_env.lower() in _local_envs else None
+)
 if not settings.redis_url:
-    logger.warning("CELERY_BROKER_URL is not configured; Celery will try local Redis.")
+    logger.warning(
+        "CELERY_BROKER_URL is not configured; Celery background dispatch is disabled%s.",
+        " (falling back to localhost in development)" if default_broker else "",
+    )
 validate_broker_url(settings.redis_url, settings.app_env)
 
 celery_app = Celery(
     "pns",
-    broker=settings.redis_url or "redis://localhost:6379/0",
+    broker=settings.redis_url or default_broker,
     include=[
         "app.tasks.jobs",
         "app.tasks.converter_tasks",

@@ -4,19 +4,12 @@ import {
   ArrowUpRight,
   BarChart3,
   BedDouble,
-  Camera,
-  Coffee,
-  CreditCard,
   Gauge,
   Home,
   Image as ImageIcon,
   ListChecks,
   LogOut,
-  MapPinned,
-  MessageSquareText,
-  Settings,
   Sparkles,
-  Star,
   Utensils,
   Users,
 } from "lucide-react";
@@ -46,17 +39,10 @@ import { HotelManagement } from "../../hotel_management/frontend/admin/HotelMana
 const navSections = [
   ["Dashboard", Home],
   ["Hotel Management", BedDouble],
-  ["Reservations", CalendarIcon],
-  ["Rooms", BedDouble],
-  ["Dining", Coffee],
-  ["Gallery / Media", Camera],
   ["Room Image Management", ImageIcon],
   ["Dining Image Management", Utensils],
   ["Users and Groups", Users],
   ["Background Jobs", ListChecks],
-  ["Guest Reviews", Star],
-  ["Website Content", FileTextIcon],
-  ["Settings", Settings],
 ] as const;
 
 const stats = [
@@ -131,15 +117,6 @@ const sectionRows = [
   },
 ] as const;
 
-function CalendarIcon(props: React.SVGProps<SVGSVGElement>) {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" {...props}>
-      <rect x="3" y="5" width="18" height="16" rx="2" />
-      <path d="M8 3v4M16 3v4M3 10h18" />
-    </svg>
-  );
-}
-
 function FileTextIcon(props: React.SVGProps<SVGSVGElement>) {
   return (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" {...props}>
@@ -158,6 +135,12 @@ export function AdminPanel({
 }) {
   const [activeSection, setActiveSection] = useState("Dashboard");
   const [loggingOut, setLoggingOut] = useState(false);
+  const [logoutError, setLogoutError] = useState<string | null>(null);
+  const canHotelManagement = permissions.some(
+    (permission) => permission.startsWith("rooms.") || permission.startsWith("banquet."),
+  );
+  const canUsersOrGroups =
+    permissions.includes("users.read") || permissions.includes("groups.read");
 
   return (
     <div className="admin-times-font min-h-screen bg-[var(--color-surface-cool)] text-[var(--color-text-primary)]">
@@ -165,20 +148,20 @@ export function AdminPanel({
         <aside className="w-full shrink-0 bg-[#051838] text-[var(--color-ivory)] md:w-[290px]">
           <div className="h-[89px] border-b border-white/10" aria-hidden="true" />
 
-          <nav className="flex gap-1 overflow-x-auto px-3 py-3 md:block md:space-y-1 md:overflow-visible md:px-4 md:py-6">
+          <nav
+            aria-label="Admin sections"
+            className="flex gap-1 overflow-x-auto px-3 py-3 md:block md:space-y-1 md:overflow-visible md:px-4 md:py-6"
+          >
             {navSections
               .filter(([label]) =>
                 label === "Hotel Management"
-                  ? permissions.some(
-                      (permission) =>
-                        permission.startsWith("rooms.") || permission.startsWith("banquet."),
-                    )
+                  ? canHotelManagement
                   : label === "Room Image Management"
                     ? permissions.includes("room_images.read")
                     : label === "Dining Image Management"
                       ? permissions.includes("dining_images.read")
                       : label === "Users and Groups"
-                        ? permissions.includes("users.read") || permissions.includes("groups.read")
+                        ? canUsersOrGroups
                         : label === "Background Jobs"
                           ? permissions.includes("jobs.read")
                           : true,
@@ -190,11 +173,13 @@ export function AdminPanel({
                   onClick={() => {
                     if (
                       label === "Dashboard" ||
-                      label === "Hotel Management" ||
-                      label === "Room Image Management" ||
-                      label === "Dining Image Management" ||
+                      (label === "Hotel Management" && canHotelManagement) ||
+                      (label === "Room Image Management" &&
+                        permissions.includes("room_images.read")) ||
+                      (label === "Dining Image Management" &&
+                        permissions.includes("dining_images.read")) ||
                       (label === "Background Jobs" && permissions.includes("jobs.read")) ||
-                      (label === "Users and Groups" && permissions.includes("users.read"))
+                      (label === "Users and Groups" && canUsersOrGroups)
                     ) {
                       setActiveSection(label);
                     }
@@ -230,9 +215,13 @@ export function AdminPanel({
               </p>
             </div>
             <div className="flex items-center gap-3">
-              {activeSection === "Dashboard" ? (
-                <button className="luxury-button luxury-button-hover px-5 py-3 text-xs uppercase tracking-[0.14em]">
-                  New booking
+              {activeSection === "Dashboard" && canHotelManagement ? (
+                <button
+                  type="button"
+                  onClick={() => setActiveSection("Hotel Management")}
+                  className="luxury-button luxury-button-hover px-5 py-3 text-xs uppercase tracking-[0.14em]"
+                >
+                  Manage bookings
                 </button>
               ) : null}
               <button
@@ -240,9 +229,19 @@ export function AdminPanel({
                 disabled={loggingOut}
                 onClick={async () => {
                   setLoggingOut(true);
-                  const result = await authService.logout();
-                  if (result.success) window.location.assign("/admin/login");
-                  else setLoggingOut(false);
+                  setLogoutError(null);
+                  try {
+                    const result = await authService.logout();
+                    if (result.success) {
+                      window.location.assign("/admin/login");
+                      return;
+                    }
+                    setLogoutError(result.message ?? "Sign-out could not be completed.");
+                  } catch {
+                    setLogoutError("Unable to reach the sign-out service. Please try again.");
+                  } finally {
+                    setLoggingOut(false);
+                  }
                 }}
                 className="inline-flex items-center gap-2 rounded-lg border border-[var(--color-border-warm)] px-4 py-2 text-xs uppercase tracking-[0.1em] text-[#051838] disabled:opacity-50"
               >
@@ -252,12 +251,27 @@ export function AdminPanel({
             </div>
           </header>
 
-          {activeSection === "Hotel Management" ? (
+          {logoutError ? (
+            <p
+              role="alert"
+              className="mb-6 rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-900"
+            >
+              {logoutError}
+            </p>
+          ) : null}
+
+          {activeSection === "Hotel Management" && canHotelManagement ? (
             <HotelManagement permissions={permissions} />
           ) : null}
-          {activeSection === "Room Image Management" ? <RoomImageManagement /> : null}
-          {activeSection === "Dining Image Management" ? <DiningImageManagement /> : null}
-          {activeSection === "Users and Groups" ? (
+          {activeSection === "Room Image Management" &&
+          permissions.includes("room_images.read") ? (
+            <RoomImageManagement permissions={permissions} />
+          ) : null}
+          {activeSection === "Dining Image Management" &&
+          permissions.includes("dining_images.read") ? (
+            <DiningImageManagement permissions={permissions} />
+          ) : null}
+          {activeSection === "Users and Groups" && canUsersOrGroups ? (
             <AdminAccessManagement
               permissions={permissions}
               currentUserRole={currentUser.roleName}
@@ -472,9 +486,15 @@ export function AdminPanel({
                     <h2 className="text-xl font-semibold text-[var(--color-text-primary)]">
                       Recent Activity
                     </h2>
-                    <button className="text-xs uppercase tracking-[0.14em] text-[var(--color-gold)]">
-                      View all
-                    </button>
+                    {canHotelManagement ? (
+                      <button
+                        type="button"
+                        onClick={() => setActiveSection("Hotel Management")}
+                        className="text-xs uppercase tracking-[0.14em] text-[var(--color-gold)] hover:underline"
+                      >
+                        Open operations
+                      </button>
+                    ) : null}
                   </div>
 
                   <div className="space-y-4">

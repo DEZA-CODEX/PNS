@@ -1,7 +1,15 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiFetch } from "@/lib/api-client";
+import { safePublicImageUrl } from "@/lib/utils";
+
+function toHotelIsoDateTime(value: string): string {
+  const trimmed = value.trim();
+  if (/[zZ]$|[+-]\d{2}:\d{2}$/u.test(trimmed)) return trimmed;
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/u.test(trimmed)) return `${trimmed}+05:30`;
+  return `${trimmed}:00+05:30`;
+}
 
 type Choice = { id: string; name: string };
 type Item = Record<string, unknown> & {
@@ -48,12 +56,20 @@ type Item = Record<string, unknown> & {
   bookingReference?: unknown;
   customer_name?: unknown;
   full_name?: unknown;
+  customer_email?: unknown;
+  email?: unknown;
   customer_phone?: unknown;
   phone?: unknown;
   room_type_name?: unknown;
   hall_name?: unknown;
   check_in_at?: unknown;
+  check_out_at?: unknown;
   event_start_at?: unknown;
+  event_end_at?: unknown;
+  block_start_at?: unknown;
+  block_end_at?: unknown;
+  notes?: unknown;
+  additional_services?: unknown;
   total?: unknown;
   room_number?: unknown;
   entry_type?: unknown;
@@ -193,6 +209,8 @@ function useFeedback() {
       await action();
       if (successMessage) setNotice(successMessage);
     } catch (reason) {
+      if (reason instanceof DOMException && reason.name === "AbortError") return;
+      if (reason instanceof Error && reason.name === "AbortError") return;
       setError(reason instanceof Error ? reason.message : "The hotel operation failed.");
     } finally {
       setBusy(false);
@@ -245,24 +263,37 @@ function SpecificationWorkspace({
   const feedback = useFeedback();
   const { perform } = feedback;
 
-  const load = useCallback(async () => {
-    const [specResult, assignments] = await Promise.all([
-      request<{ items: Item[] }>(`/hotel/admin/${base}-specifications?include_archived=true`),
-      ownerId
-        ? request<{ items: Array<{ specification_id: string; value: unknown }> }>(
-            kind === "room"
-              ? `/hotel/admin/room-types/${ownerId}/specifications`
-              : `/hotel/admin/banquet-halls/${ownerId}/specifications`,
-          )
-        : Promise.resolve({ items: [] }),
-    ]);
-    setSpecifications(specResult.items);
-    setValues(
-      Object.fromEntries(assignments.items.map((item) => [item.specification_id, item.value])),
-    );
-  }, [base, kind, ownerId]);
+  const load = useCallback(
+    async (signal?: AbortSignal) => {
+      const [specResult, assignments] = await Promise.all([
+        request<{ items: Item[] }>(
+          `/hotel/admin/${base}-specifications?include_archived=true`,
+          signal ? { signal } : undefined,
+        ),
+        ownerId
+          ? request<{ items: Array<{ specification_id: string; value: unknown }> }>(
+              kind === "room"
+                ? `/hotel/admin/room-types/${ownerId}/specifications`
+                : `/hotel/admin/banquet-halls/${ownerId}/specifications`,
+              signal ? { signal } : undefined,
+            )
+          : Promise.resolve({ items: [] }),
+      ]);
+      if (signal?.aborted) return;
+      setSpecifications(specResult.items);
+      setValues(
+        Object.fromEntries(assignments.items.map((item) => [item.specification_id, item.value])),
+      );
+    },
+    [base, kind, ownerId],
+  );
   useEffect(() => {
-    void perform(load);
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => void perform(() => load(controller.signal)), 0);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
   }, [load, perform]);
 
   function parseValue(spec: Item, raw: string): unknown {
@@ -387,9 +418,25 @@ function SpecificationWorkspace({
               onChange={setDisplayOrder}
               required
             />
-            <button disabled={feedback.busy || !name.trim()} className={`${buttonClass} self-end`}>
-              {editingId ? "Save" : "Add"}
-            </button>
+            <div className="flex gap-2 self-end">
+              <button disabled={feedback.busy || !name.trim()} className={buttonClass}>
+                {editingId ? "Save" : "Add"}
+              </button>
+              {editingId ? (
+                <button
+                  type="button"
+                  className={outlineButtonClass}
+                  onClick={() => {
+                    setEditingId(null);
+                    setName("");
+                    setValueType("text");
+                    setDisplayOrder("0");
+                  }}
+                >
+                  Cancel
+                </button>
+              ) : null}
+            </div>
           </form>
         ) : null}
         <Feedback error={feedback.error} notice={feedback.notice} />
@@ -487,8 +534,9 @@ function SpecificationWorkspace({
                       ) : (
                         <input
                           type={spec.value_type === "number" ? "number" : "text"}
+                          step={spec.value_type === "number" ? "any" : undefined}
                           value={
-                            typeof values[spec.id] === "object"
+                            values[spec.id] !== null && typeof values[spec.id] === "object"
                               ? JSON.stringify(values[spec.id])
                               : String(values[spec.id] ?? "")
                           }
@@ -562,33 +610,51 @@ function RoomPricingWorkspace({
   });
   const feedback = useFeedback();
   const { perform } = feedback;
-  const load = useCallback(async () => {
-    if (!roomTypeId) {
-      setPlans([]);
-      setDailyRates([]);
-      return;
-    }
-    const result = await request<{ items: Item[] }>(
-      `/hotel/admin/room-rate-plans?room_type_id=${encodeURIComponent(roomTypeId)}`,
-    );
-    setPlans(result.items);
-    if (selectedPlanId && !result.items.some((item) => item.id === selectedPlanId))
-      setSelectedPlanId("");
-    if (selectedPlanId) {
-      const rates = await request<{ items: Item[] }>(
-        `/hotel/admin/room-rate-plans/${selectedPlanId}/daily-rates`,
+  const load = useCallback(
+    async (signal?: AbortSignal, overridePlanId?: string) => {
+      if (!roomTypeId) {
+        setPlans([]);
+        setDailyRates([]);
+        return;
+      }
+      const result = await request<{ items: Item[] }>(
+        `/hotel/admin/room-rate-plans?room_type_id=${encodeURIComponent(roomTypeId)}`,
+        signal ? { signal } : undefined,
       );
-      setDailyRates(rates.items);
-    } else setDailyRates([]);
-  }, [roomTypeId, selectedPlanId]);
+      if (signal?.aborted) return;
+      setPlans(result.items);
+      const targetPlanId = overridePlanId ?? selectedPlanId;
+      const validPlanId =
+        targetPlanId && result.items.some((item) => item.id === targetPlanId) ? targetPlanId : "";
+      if (targetPlanId !== validPlanId) setSelectedPlanId(validPlanId);
+      if (validPlanId) {
+        const rates = await request<{ items: Item[] }>(
+          `/hotel/admin/room-rate-plans/${validPlanId}/daily-rates`,
+          signal ? { signal } : undefined,
+        );
+        if (!signal?.aborted) setDailyRates(rates.items);
+      } else {
+        setDailyRates([]);
+      }
+    },
+    [roomTypeId, selectedPlanId],
+  );
   useEffect(() => {
-    void perform(load);
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => void perform(() => load(controller.signal)), 0);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
   }, [load, perform]);
 
   async function savePlan(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     await feedback.perform(
       async () => {
+        const preservedIsActive = editingPlanId
+          ? plans.find((item) => item.id === editingPlanId)?.is_active !== false
+          : true;
         const result = await request<{ item: Item }>(
           editingPlanId
             ? `/hotel/admin/room-rate-plans/${editingPlanId}`
@@ -612,14 +678,14 @@ function RoomPricingWorkspace({
               valid_to: newPlan.valid_to || null,
               check_in_time: newPlan.check_in_time,
               check_out_time: newPlan.check_out_time,
-              is_active: true,
+              is_active: preservedIsActive,
             }),
           },
         );
         setSelectedPlanId(result.item.id);
         setEditingPlanId(null);
         setNewPlan((current) => ({ ...current, name: "" }));
-        await load();
+        await load(undefined, result.item.id);
       },
       editingPlanId ? "Room rate plan updated." : "Room rate plan created.",
     );
@@ -738,6 +804,9 @@ function RoomPricingWorkspace({
             onChange={(id) => {
               setRoomTypeId(id);
               setSelectedPlanId("");
+              setEditingPlanId(null);
+              setEditingDailyRateId(null);
+              setDailyRates([]);
             }}
           />
         </div>
@@ -776,6 +845,7 @@ function RoomPricingWorkspace({
               label="Extra adult"
               type="number"
               min={0}
+              step="0.01"
               value={newPlan.extra_adult_price}
               onChange={(v) => setNewPlan({ ...newPlan, extra_adult_price: v })}
             />
@@ -783,6 +853,7 @@ function RoomPricingWorkspace({
               label="Extra child"
               type="number"
               min={0}
+              step="0.01"
               value={newPlan.extra_child_price}
               onChange={(v) => setNewPlan({ ...newPlan, extra_child_price: v })}
             />
@@ -790,6 +861,7 @@ function RoomPricingWorkspace({
               label="Food charge / person"
               type="number"
               min={0}
+              step="0.01"
               value={newPlan.food_price_per_person}
               onChange={(v) => setNewPlan({ ...newPlan, food_price_per_person: v })}
             />
@@ -936,6 +1008,7 @@ function RoomPricingWorkspace({
                 label="Override price (optional)"
                 type="number"
                 min={0}
+                step="0.01"
                 value={dailyRate.override_price}
                 onChange={(v) =>
                   setDailyRate({
@@ -963,6 +1036,7 @@ function RoomPricingWorkspace({
                 label="Adjustment value"
                 type="number"
                 min={0}
+                step="0.01"
                 value={dailyRate.adjustment_value}
                 onChange={(v) => setDailyRate({ ...dailyRate, adjustment_value: v })}
               />
@@ -1066,25 +1140,36 @@ function BanquetPricingWorkspace({ halls, canManage }: { halls: Choice[]; canMan
   });
   const feedback = useFeedback();
   const { perform } = feedback;
-  const load = useCallback(async () => {
-    if (!hallId) {
-      setPackages([]);
-      setRates([]);
-      return;
-    }
-    const [packageResult, rateResult] = await Promise.all([
-      request<{ items: Item[] }>(
-        `/hotel/admin/banquet-packages?hall_id=${encodeURIComponent(hallId)}`,
-      ),
-      request<{ items: Item[] }>(
-        `/hotel/admin/banquet-rate-plans?hall_id=${encodeURIComponent(hallId)}`,
-      ),
-    ]);
-    setPackages(packageResult.items);
-    setRates(rateResult.items);
-  }, [hallId]);
+  const load = useCallback(
+    async (signal?: AbortSignal) => {
+      if (!hallId) {
+        setPackages([]);
+        setRates([]);
+        return;
+      }
+      const [packageResult, rateResult] = await Promise.all([
+        request<{ items: Item[] }>(
+          `/hotel/admin/banquet-packages?hall_id=${encodeURIComponent(hallId)}`,
+          signal ? { signal } : undefined,
+        ),
+        request<{ items: Item[] }>(
+          `/hotel/admin/banquet-rate-plans?hall_id=${encodeURIComponent(hallId)}`,
+          signal ? { signal } : undefined,
+        ),
+      ]);
+      if (signal?.aborted) return;
+      setPackages(packageResult.items);
+      setRates(rateResult.items);
+    },
+    [hallId],
+  );
   useEffect(() => {
-    void perform(load);
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => void perform(() => load(controller.signal)), 0);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
   }, [load, perform]);
 
   async function savePackage(event: React.FormEvent<HTMLFormElement>) {
@@ -1216,7 +1301,16 @@ function BanquetPricingWorkspace({ halls, canManage }: { halls: Choice[]; canMan
           </p>
         </div>
         <div className="max-w-md">
-          <Selector label="Banquet hall" value={hallId} items={halls} onChange={setHallId} />
+          <Selector
+            label="Banquet hall"
+            value={hallId}
+            items={halls}
+            onChange={(nextHallId) => {
+              setHallId(nextHallId);
+              setEditingPackageId(null);
+              setEditingRateId(null);
+            }}
+          />
         </div>
         {canManage && hallId ? (
           <div className="grid gap-6 xl:grid-cols-2">
@@ -1303,6 +1397,7 @@ function BanquetPricingWorkspace({ halls, canManage }: { halls: Choice[]; canMan
                 label="Base price"
                 type="number"
                 min={0}
+                step="0.01"
                 value={rateForm.base_price}
                 onChange={(v) => setRateForm({ ...rateForm, base_price: v })}
                 required
@@ -1311,6 +1406,7 @@ function BanquetPricingWorkspace({ halls, canManage }: { halls: Choice[]; canMan
                 label="Per-person charge"
                 type="number"
                 min={0}
+                step="0.01"
                 value={rateForm.per_person_price}
                 onChange={(v) => setRateForm({ ...rateForm, per_person_price: v })}
               />
@@ -1318,6 +1414,7 @@ function BanquetPricingWorkspace({ halls, canManage }: { halls: Choice[]; canMan
                 label="Extra-hour charge"
                 type="number"
                 min={0}
+                step="0.01"
                 value={rateForm.extra_hour_price}
                 onChange={(v) => setRateForm({ ...rateForm, extra_hour_price: v })}
               />
@@ -1325,6 +1422,7 @@ function BanquetPricingWorkspace({ halls, canManage }: { halls: Choice[]; canMan
                 label="Decoration charge"
                 type="number"
                 min={0}
+                step="0.01"
                 value={rateForm.decoration_charge}
                 onChange={(v) => setRateForm({ ...rateForm, decoration_charge: v })}
               />
@@ -1332,6 +1430,7 @@ function BanquetPricingWorkspace({ halls, canManage }: { halls: Choice[]; canMan
                 label="Tax %"
                 type="number"
                 min={0}
+                step="0.01"
                 value={rateForm.tax_percent}
                 onChange={(v) => setRateForm({ ...rateForm, tax_percent: v })}
               />
@@ -1437,8 +1536,12 @@ function BanquetPricingWorkspace({ halls, canManage }: { halls: Choice[]; canMan
                     <span>
                       <strong>{String(item.name)}</strong>
                       <span className="block text-xs text-muted-foreground">
-                        {String(item.pricing_model)} · INR {String(item.base_price)} · tax{" "}
-                        {String(item.tax_percent)}%
+                        {String(item.pricing_model).replaceAll("_", " ")} ·{" "}
+                        {String(item.pricing_model) === "per_person" &&
+                        Number(item.per_person_price ?? 0) > 0
+                          ? `INR ${String(item.per_person_price)} / guest`
+                          : `INR ${String(item.base_price)}`}{" "}
+                        · tax {String(item.tax_percent)}%
                       </span>
                     </span>
                     {canManage ? (
@@ -1506,6 +1609,7 @@ function MediaWorkspace({
   const [ownerId, setOwnerId] = useState("");
   const [images, setImages] = useState<Item[]>([]);
   const [file, setFile] = useState<File | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [imageUrl, setImageUrl] = useState("");
   const [altText, setAltText] = useState("");
   const [imageCategory, setImageCategory] = useState("gallery");
@@ -1518,16 +1622,27 @@ function MediaWorkspace({
       ? `/hotel/admin/room-types/${ownerId}/images`
       : `/hotel/admin/banquet-halls/${ownerId}/images`;
   const prefix = kind === "room" ? "room" : "banquet";
-  const load = useCallback(async () => {
-    if (!ownerId) {
-      setImages([]);
-      return;
-    }
-    const result = await request<{ items: Item[] }>(collectionPath);
-    setImages(result.items);
-  }, [collectionPath, ownerId]);
+  const load = useCallback(
+    async (signal?: AbortSignal) => {
+      if (!ownerId) {
+        setImages([]);
+        return;
+      }
+      const result = await request<{ items: Item[] }>(
+        collectionPath,
+        signal ? { signal } : undefined,
+      );
+      if (!signal?.aborted) setImages(result.items);
+    },
+    [collectionPath, ownerId],
+  );
   useEffect(() => {
-    void perform(load);
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => void perform(() => load(controller.signal)), 0);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
   }, [load, perform]);
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
@@ -1556,6 +1671,7 @@ function MediaWorkspace({
         });
       }
       setFile(null);
+      if (fileInputRef.current) fileInputRef.current.value = "";
       setImageUrl("");
       setAltText("");
       await load();
@@ -1605,9 +1721,14 @@ function MediaWorkspace({
             <label className="block text-sm sm:col-span-2">
               Upload image
               <input
+                ref={fileInputRef}
                 type="file"
                 accept="image/jpeg,image/png,image/webp,image/gif,image/tiff,image/bmp,image/avif"
-                onChange={(event) => setFile(event.target.files?.[0] ?? null)}
+                onChange={(event) => {
+                  const chosen = event.target.files?.[0] ?? null;
+                  setFile(chosen);
+                  if (chosen) setImageUrl("");
+                }}
                 className={fieldClass}
               />
             </label>
@@ -1617,7 +1738,10 @@ function MediaWorkspace({
               value={imageUrl}
               onChange={(v) => {
                 setImageUrl(v);
-                if (v) setFile(null);
+                if (v) {
+                  setFile(null);
+                  if (fileInputRef.current) fileInputRef.current.value = "";
+                }
               }}
             />
             <Field label="Alt text" value={altText} onChange={setAltText} />
@@ -1658,13 +1782,21 @@ function MediaWorkspace({
       {ownerId ? (
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
           {images.length ? (
-            images.map((image) => (
+            images.map((image) => {
+              const safeUrl = safePublicImageUrl(typeof image.url === "string" ? image.url : null);
+              return (
               <article key={image.id} className="overflow-hidden rounded-xl border bg-white/40">
-                <img
-                  src={String(image.url)}
-                  alt={String(image.alt_text || "")}
-                  className="aspect-[4/3] w-full object-cover"
-                />
+                {safeUrl ? (
+                  <img
+                    src={safeUrl}
+                    alt={String(image.alt_text || "")}
+                    className="aspect-[4/3] w-full object-cover"
+                  />
+                ) : (
+                  <div className="flex aspect-[4/3] w-full items-center justify-center bg-slate-100 text-xs text-slate-500">
+                    Image preview unavailable
+                  </div>
+                )}
                 <div className="space-y-3 p-4">
                   <p className="text-xs text-muted-foreground">
                     {String(image.image_category)} · order {String(image.display_order)}
@@ -1675,6 +1807,7 @@ function MediaWorkspace({
                     <div className="flex flex-wrap gap-2">
                       <button
                         type="button"
+                        disabled={feedback.busy}
                         className={outlineButtonClass}
                         onClick={() => {
                           const next = window.prompt(
@@ -1688,14 +1821,17 @@ function MediaWorkspace({
                       </button>
                       <button
                         type="button"
+                        disabled={feedback.busy}
                         className={outlineButtonClass}
                         onClick={() => {
                           const next = window.prompt(
                             "Gallery display order",
-                            String(image.display_order),
+                            String(image.display_order ?? 0),
                           );
-                          if (next !== null && Number.isInteger(Number(next)) && Number(next) >= 0)
-                            void patchImage(image, { display_order: Number(next) });
+                          const trimmed = next?.trim() ?? "";
+                          if (/^\d+$/u.test(trimmed)) {
+                            void patchImage(image, { display_order: Number(trimmed) });
+                          }
                         }}
                       >
                         Reorder
@@ -1703,6 +1839,7 @@ function MediaWorkspace({
                       {!image.is_primary ? (
                         <button
                           type="button"
+                          disabled={feedback.busy}
                           className={outlineButtonClass}
                           onClick={() => void patchImage(image, { is_primary: true })}
                         >
@@ -1711,6 +1848,7 @@ function MediaWorkspace({
                       ) : null}
                       <button
                         type="button"
+                        disabled={feedback.busy}
                         className={outlineButtonClass}
                         onClick={() => void deleteImage(image)}
                       >
@@ -1720,7 +1858,8 @@ function MediaWorkspace({
                   ) : null}
                 </div>
               </article>
-            ))
+              );
+            })
           ) : (
             <p className="rounded-lg border p-5 text-sm text-muted-foreground">
               No images have been added.
@@ -1745,19 +1884,38 @@ function ReservationsWorkspace({
   const { perform } = feedback;
   const path =
     kind === "room" ? "/hotel/admin/room-reservations" : "/hotel/admin/banquet-reservations";
-  const load = useCallback(async () => {
-    const params = new URLSearchParams({ limit: "100" });
-    if (status) params.set("status", status);
-    const result = await request<{ items: Item[] }>(`${path}?${params}`);
-    setItems(result.items);
-  }, [path, status]);
+  const load = useCallback(
+    async (signal?: AbortSignal) => {
+      const params = new URLSearchParams({ limit: "100" });
+      if (status) params.set("status", status);
+      const result = await request<{ items: Item[] }>(
+        `${path}?${params}`,
+        signal ? { signal } : undefined,
+      );
+      if (!signal?.aborted) setItems(result.items);
+    },
+    [path, status],
+  );
   useEffect(() => {
-    void perform(load);
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => void perform(() => load(controller.signal)), 0);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
   }, [load, perform]);
 
   async function updateStatus(item: Item, nextStatus: string) {
     const bookingId = String(item.booking_id ?? item.bookingId ?? "");
     if (!bookingId) return;
+    if (
+      nextStatus === "cancelled" &&
+      !window.confirm(
+        `Cancel reservation ${String(item.booking_reference ?? item.bookingReference ?? bookingId)}?`,
+      )
+    ) {
+      return;
+    }
     await feedback.perform(async () => {
       await request(`${path}/${bookingId}`, {
         method: "PATCH",
@@ -1767,6 +1925,26 @@ function ReservationsWorkspace({
       await load();
     }, `Reservation status changed to ${nextStatus}.`);
   }
+
+  const statusOptions =
+    kind === "room"
+      ? [
+          { value: "", label: "All statuses" },
+          { value: "held", label: "Held / pending" },
+          { value: "confirmed", label: "Confirmed" },
+          { value: "checked_in", label: "Checked in" },
+          { value: "checked_out", label: "Checked out" },
+          { value: "cancelled", label: "Cancelled" },
+          { value: "expired", label: "Expired" },
+        ]
+      : [
+          { value: "", label: "All statuses" },
+          { value: "held", label: "Held / pending" },
+          { value: "confirmed", label: "Confirmed" },
+          { value: "completed", label: "Completed" },
+          { value: "cancelled", label: "Cancelled" },
+          { value: "expired", label: "Expired" },
+        ];
 
   return (
     <div className="space-y-5">
@@ -1784,16 +1962,7 @@ function ReservationsWorkspace({
             label="Status filter"
             value={status}
             onChange={setStatus}
-            items={[
-              { value: "", label: "All statuses" },
-              { value: "held", label: "Held / pending" },
-              { value: "confirmed", label: "Confirmed" },
-              { value: "checked_in", label: "Checked in" },
-              { value: "checked_out", label: "Checked out" },
-              { value: "cancelled", label: "Cancelled" },
-              { value: "completed", label: "Completed" },
-              { value: "expired", label: "Expired" },
-            ]}
+            items={statusOptions}
           />
         </div>
       </section>
@@ -1825,10 +1994,17 @@ function ReservationsWorkspace({
                     ? (item.reservation_status ?? item.booking_status ?? item.status)
                     : (item.booking_status ?? item.reservation_status ?? item.status),
                 );
+                const guestEmail = String(item.customer_email ?? item.email ?? "");
+                const startLabel = String(item.check_in_at ?? item.event_start_at ?? "");
+                const endLabel = String(item.check_out_at ?? item.event_end_at ?? "");
+                const servicesList = Array.isArray(item.additional_services)
+                  ? item.additional_services.map(String).filter(Boolean)
+                  : [];
+                const notesText = String(item.notes ?? "").trim();
                 return (
                   <tr
                     key={String(item.reservation_id ?? bookingId)}
-                    className="border-t border-[var(--color-border-warm)]"
+                    className="border-t border-[var(--color-border-warm)] align-top"
                   >
                     <td className="px-4 py-3">
                       {String(item.booking_reference ?? item.bookingReference ?? bookingId)}
@@ -1838,12 +2014,35 @@ function ReservationsWorkspace({
                       <span className="block text-xs text-muted-foreground">
                         {String(item.customer_phone ?? item.phone ?? "")}
                       </span>
+                      {guestEmail ? (
+                        <span className="block text-xs text-muted-foreground break-all">
+                          {guestEmail}
+                        </span>
+                      ) : null}
                     </td>
                     <td className="px-4 py-3">
                       {String(item.room_type_name ?? item.hall_name ?? "—")}
-                      <span className="block text-xs text-muted-foreground">
-                        {String(item.check_in_at ?? item.event_start_at ?? "")}
-                      </span>
+                      {item.room_number ? (
+                        <span className="ml-2 text-xs text-muted-foreground">
+                          (Room {String(item.room_number)})
+                        </span>
+                      ) : null}
+                      {startLabel ? (
+                        <span className="block text-xs text-muted-foreground">
+                          {startLabel}
+                          {endLabel ? ` → ${endLabel}` : ""}
+                        </span>
+                      ) : null}
+                      {kind === "banquet" && servicesList.length > 0 ? (
+                        <span className="mt-1 block text-xs text-muted-foreground">
+                          Services: {servicesList.join(", ")}
+                        </span>
+                      ) : null}
+                      {kind === "banquet" && notesText ? (
+                        <span className="mt-1 block max-w-xs text-xs text-muted-foreground">
+                          Notes: {notesText}
+                        </span>
+                      ) : null}
                     </td>
                     <td className="px-4 py-3">
                       {String(item.currency ?? "INR")} {String(item.total ?? "—")}
@@ -1851,11 +2050,12 @@ function ReservationsWorkspace({
                     <td className="px-4 py-3">{currentStatus}</td>
                     <td className="px-4 py-3">
                       {canManage ? (
-                        <div className="flex gap-2">
+                        <div className="flex flex-wrap gap-2">
                           {currentStatus === "held" ? (
                             <button
                               type="button"
-                              className={outlineButtonClass}
+                              disabled={feedback.busy}
+                              className={`${outlineButtonClass} disabled:opacity-40`}
                               onClick={() => void updateStatus(item, "confirmed")}
                             >
                               Confirm
@@ -1864,7 +2064,8 @@ function ReservationsWorkspace({
                           {["held", "confirmed"].includes(currentStatus) ? (
                             <button
                               type="button"
-                              className={outlineButtonClass}
+                              disabled={feedback.busy}
+                              className={`${outlineButtonClass} disabled:opacity-40`}
                               onClick={() => void updateStatus(item, "cancelled")}
                             >
                               Cancel
@@ -1873,7 +2074,8 @@ function ReservationsWorkspace({
                           {kind === "room" && currentStatus === "confirmed" ? (
                             <button
                               type="button"
-                              className={outlineButtonClass}
+                              disabled={feedback.busy}
+                              className={`${outlineButtonClass} disabled:opacity-40`}
                               onClick={() => void updateStatus(item, "checked_in")}
                             >
                               Check in
@@ -1882,7 +2084,8 @@ function ReservationsWorkspace({
                           {kind === "room" && currentStatus === "checked_in" ? (
                             <button
                               type="button"
-                              className={outlineButtonClass}
+                              disabled={feedback.busy}
+                              className={`${outlineButtonClass} disabled:opacity-40`}
                               onClick={() => void updateStatus(item, "checked_out")}
                             >
                               Check out
@@ -1891,7 +2094,8 @@ function ReservationsWorkspace({
                           {kind === "banquet" && currentStatus === "confirmed" ? (
                             <button
                               type="button"
-                              className={outlineButtonClass}
+                              disabled={feedback.busy}
+                              className={`${outlineButtonClass} disabled:opacity-40`}
                               onClick={() => void updateStatus(item, "completed")}
                             >
                               Complete
@@ -1922,14 +2126,17 @@ function AvailabilityWorkspace({
   owners,
   rooms,
   canManage,
+  canReadCalendar = true,
 }: {
   kind: "room" | "banquet";
   owners: Choice[];
   rooms: Item[];
   canManage: boolean;
+  canReadCalendar?: boolean;
 }) {
   const [roomId, setRoomId] = useState("");
-  const [ownerId, setOwnerId] = useState("");
+  const [blockHallId, setBlockHallId] = useState("");
+  const [filterHallId, setFilterHallId] = useState("");
   const [startAt, setStartAt] = useState("");
   const [endAt, setEndAt] = useState("");
   const [reason, setReason] = useState("");
@@ -1941,28 +2148,47 @@ function AvailabilityWorkspace({
   const isRoom = kind === "room";
   const blockPath = isRoom ? "/hotel/admin/room-blocks" : "/hotel/admin/banquet-blocks";
   const calendarQuery = useMemo(() => {
-    const year = Number(month.substring(0, 4));
-    const monthNumber = Number(month.substring(5, 7));
+    const validMonth = /^\d{4}-(0[1-9]|1[0-2])$/u.test(month)
+      ? month
+      : new Date().toISOString().slice(0, 7);
+    const year = Number(validMonth.substring(0, 4));
+    const monthNumber = Number(validMonth.substring(5, 7));
     const start = new Date(Date.UTC(year, monthNumber - 1, 1));
     const end = new Date(Date.UTC(year, monthNumber, 1));
     return new URLSearchParams({
       start_at: `${start.toISOString().slice(0, 19)}+00:00`,
       end_at: `${end.toISOString().slice(0, 19)}+00:00`,
-      ...(ownerId ? { hall_id: ownerId } : {}),
+      ...(filterHallId ? { hall_id: filterHallId } : {}),
     });
-  }, [month, ownerId]);
-  const load = useCallback(async () => {
-    const blocks = await request<{ items: Item[] }>(`${blockPath}?limit=100`);
-    setItems(blocks.items);
-    if (!isRoom) {
-      const events = await request<{ items: Item[] }>(
-        `/hotel/admin/banquet-calendar?${calendarQuery}`,
-      );
-      setCalendar(events.items);
-    }
-  }, [blockPath, calendarQuery, isRoom]);
+  }, [month, filterHallId]);
+  const load = useCallback(
+    async (signal?: AbortSignal) => {
+      if (isRoom || canManage) {
+        const blocks = await request<{ items: Item[] }>(
+          `${blockPath}?limit=100`,
+          signal ? { signal } : undefined,
+        );
+        if (!signal?.aborted) setItems(blocks.items);
+      } else {
+        setItems([]);
+      }
+      if (!isRoom && canReadCalendar) {
+        const events = await request<{ items: Item[] }>(
+          `/hotel/admin/banquet-calendar?${calendarQuery}`,
+          signal ? { signal } : undefined,
+        );
+        if (!signal?.aborted) setCalendar(events.items);
+      }
+    },
+    [blockPath, calendarQuery, canManage, canReadCalendar, isRoom],
+  );
   useEffect(() => {
-    void perform(load);
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => void perform(() => load(controller.signal)), 0);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
   }, [load, perform]);
 
   async function createBlock(event: React.FormEvent<HTMLFormElement>) {
@@ -1970,9 +2196,9 @@ function AvailabilityWorkspace({
     await feedback.perform(
       async () => {
         const payload = {
-          ...(isRoom ? { room_id: roomId } : { hall_id: ownerId }),
-          start_at: `${startAt}:00+05:30`,
-          end_at: `${endAt}:00+05:30`,
+          ...(isRoom ? { room_id: roomId } : { hall_id: blockHallId }),
+          start_at: toHotelIsoDateTime(startAt),
+          end_at: toHotelIsoDateTime(endAt),
           reason,
         };
         await request(blockPath, {
@@ -2023,7 +2249,12 @@ function AvailabilityWorkspace({
                 onChange={setRoomId}
               />
             ) : (
-              <Selector label="Banquet hall" value={ownerId} items={owners} onChange={setOwnerId} />
+              <Selector
+                label="Banquet hall"
+                value={blockHallId}
+                items={owners}
+                onChange={setBlockHallId}
+              />
             )}
             <Field
               label="Start"
@@ -2042,7 +2273,7 @@ function AvailabilityWorkspace({
             />
             <Field label="Reason" value={reason} onChange={setReason} required />
             <button
-              disabled={feedback.busy || (isRoom ? !roomId : !ownerId)}
+              disabled={feedback.busy || (isRoom ? !roomId : !blockHallId)}
               className={`${buttonClass} self-end`}
             >
               Block availability
@@ -2054,16 +2285,26 @@ function AvailabilityWorkspace({
         ) : null}
       </section>
       <Feedback error={feedback.error} notice={feedback.notice} />
-      {!isRoom ? (
+      {!isRoom && canReadCalendar ? (
         <section className="rounded-xl border border-[var(--color-border-warm)] bg-white/40 p-5">
           <div className="grid gap-3 sm:grid-cols-2">
             <Field
               label="Calendar month"
               type="date"
-              value={`${month}-01`}
-              onChange={(value) => setMonth(value.slice(0, 7))}
+              value={`${/^\d{4}-(0[1-9]|1[0-2])$/u.test(month) ? month : new Date().toISOString().slice(0, 7)}-01`}
+              onChange={(value) => {
+                const candidate = value.slice(0, 7);
+                if (/^\d{4}-(0[1-9]|1[0-2])$/u.test(candidate)) {
+                  setMonth(candidate);
+                }
+              }}
             />
-            <Selector label="Filter hall" value={ownerId} items={owners} onChange={setOwnerId} />
+            <Selector
+              label="Filter hall"
+              value={filterHallId}
+              items={owners}
+              onChange={setFilterHallId}
+            />
           </div>
           <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {calendar.length ? (
@@ -2089,35 +2330,50 @@ function AvailabilityWorkspace({
           </div>
         </section>
       ) : null}
-      <section className="rounded-xl border border-[var(--color-border-warm)] bg-white/40 p-5">
-        <h4 className="font-semibold">Existing availability blocks</h4>
-        <div className="mt-3 divide-y rounded-lg border">
-          {items.length ? (
-            items.map((item) => (
-              <div
-                key={item.id}
-                className="flex flex-wrap items-center justify-between gap-3 p-3 text-sm"
-              >
-                <span>
-                  {String(item.room_number ?? item.hall_name)} · {String(item.reason)} ·{" "}
-                  {String(item.status)}
-                </span>
-                {canManage && item.status === "active" ? (
-                  <button
-                    type="button"
-                    className={outlineButtonClass}
-                    onClick={() => void cancelBlock(item)}
+      {isRoom || canManage ? (
+        <section className="rounded-xl border border-[var(--color-border-warm)] bg-white/40 p-5">
+          <h4 className="font-semibold">Existing availability blocks</h4>
+          <div className="mt-3 divide-y rounded-lg border">
+            {items.length ? (
+              items.map((item) => {
+                const blockStart = String(item.block_start_at ?? item.start_at ?? "");
+                const blockEnd = String(item.block_end_at ?? item.end_at ?? "");
+                return (
+                  <div
+                    key={item.id}
+                    className="flex flex-wrap items-center justify-between gap-3 p-3 text-sm"
                   >
-                    Cancel block
-                  </button>
-                ) : null}
-              </div>
-            ))
-          ) : (
-            <p className="p-3 text-sm text-muted-foreground">No availability blocks are active.</p>
-          )}
-        </div>
-      </section>
+                    <span>
+                      <strong>{String(item.room_number ?? item.hall_name ?? "—")}</strong> ·{" "}
+                      {String(item.reason ?? "")} · {String(item.status ?? "")}
+                      {blockStart ? (
+                        <span className="block text-xs text-muted-foreground">
+                          {blockStart}
+                          {blockEnd ? ` → ${blockEnd}` : ""}
+                        </span>
+                      ) : null}
+                    </span>
+                    {canManage && item.status === "active" ? (
+                      <button
+                        type="button"
+                        disabled={feedback.busy}
+                        className={`${outlineButtonClass} disabled:opacity-40`}
+                        onClick={() => void cancelBlock(item)}
+                      >
+                        Cancel block
+                      </button>
+                    ) : null}
+                  </div>
+                );
+              })
+            ) : (
+              <p className="p-3 text-sm text-muted-foreground">
+                No availability blocks are active.
+              </p>
+            )}
+          </div>
+        </section>
+      ) : null}
     </div>
   );
 }
@@ -2169,23 +2425,25 @@ export function HotelOperationsPanel({ permissions }: { permissions: string[] })
       [
         "banquet-availability",
         "Banquet calendar",
-        has("banquet.reservations.read"),
+        has("banquet.reservations.read") || has("banquet.availability.manage"),
         "banquet.availability.manage",
       ],
     ].filter((item) => item[2]) as Array<[Area, string, boolean, string]>;
   }, [permissions]);
 
-  const activeArea = area ?? allowed[0]?.[0] ?? null;
+  const activeArea =
+    area && allowed.some(([value]) => value === area) ? area : (allowed[0]?.[0] ?? null);
 
   useEffect(() => {
-    let active = true;
+    const controller = new AbortController();
     const tasks: Promise<void>[] = [];
     if (permissions.includes("rooms.read")) {
       tasks.push(
         request<{ items: Array<{ id: string; name: string }> }>(
           "/hotel/admin/room-types?offset=0&limit=200",
+          { signal: controller.signal },
         ).then((result) => {
-          if (active) setRoomTypes(result.items);
+          if (!controller.signal.aborted) setRoomTypes(result.items);
         }),
       );
     }
@@ -2193,34 +2451,36 @@ export function HotelOperationsPanel({ permissions }: { permissions: string[] })
       tasks.push(
         request<{ items: Array<{ id: string; name: string }> }>(
           "/hotel/admin/banquet-halls?offset=0&limit=200",
+          { signal: controller.signal },
         ).then((result) => {
-          if (active) setHalls(result.items);
+          if (!controller.signal.aborted) setHalls(result.items);
         }),
       );
     }
-    if (permissions.includes("rooms.inventory.manage")) {
+    if (permissions.includes("rooms.read") || permissions.includes("rooms.inventory.manage")) {
       tasks.push(
-        request<{ items: Item[] }>("/hotel/admin/physical-rooms?offset=0&limit=200").then(
-          (result) => {
-            if (active) setPhysicalRooms(result.items);
-          },
-        ),
+        request<{ items: Item[] }>("/hotel/admin/physical-rooms?offset=0&limit=200", {
+          signal: controller.signal,
+        }).then((result) => {
+          if (!controller.signal.aborted) setPhysicalRooms(result.items);
+        }),
       );
     }
     void Promise.all(tasks)
       .catch((reason: unknown) => {
-        if (active)
+        if (!controller.signal.aborted) {
           setError(
             reason instanceof Error
               ? reason.message
               : "Hotel operation selectors could not be loaded.",
           );
+        }
       })
       .finally(() => {
-        if (active) setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       });
     return () => {
-      active = false;
+      controller.abort();
     };
   }, [permissions]);
 
@@ -2327,6 +2587,7 @@ export function HotelOperationsPanel({ permissions }: { permissions: string[] })
           owners={halls}
           rooms={[]}
           canManage={permissions.includes("banquet.availability.manage")}
+          canReadCalendar={permissions.includes("banquet.reservations.read")}
         />
       ) : null}
     </div>

@@ -27,9 +27,12 @@ def _storage_settings() -> StorageSettings:
     secret_key = (settings.supabase_secret_key or "").strip()
     bucket = (settings.supabase_storage_bucket or "").strip()
     if not base_url or not secret_key or not bucket:
+        logger.warning(
+            "Image storage missing configuration (SUPABASE_URL, SUPABASE_SECRET_KEY, or SUPABASE_STORAGE_BUCKET)."
+        )
         raise ImageManagementError(
             "storage_not_configured",
-            "Supabase Storage is not configured. Set SUPABASE_URL, SUPABASE_SECRET_KEY, and SUPABASE_STORAGE_BUCKET in the backend environment.",
+            "Image storage is not configured on this server.",
             503,
         )
     try:

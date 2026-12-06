@@ -5,11 +5,8 @@ import {
   AirVent,
   Coffee,
   DoorOpen,
-  Facebook,
-  Instagram,
   Laptop,
   MapPin,
-  Phone,
   Refrigerator,
   ShieldCheck,
   Sparkles,
@@ -29,16 +26,17 @@ import diningVrindavan from "@/assets/dining-vrindavan.jpg";
 import clinqLounge from "@/assets/clinq-lounge.jpg";
 import eventsBanquet from "@/assets/events-banquet.jpg";
 import { useAboutImages } from "@/hooks/useAboutImages";
+import { safePublicImageUrl } from "@/lib/utils";
 import { diningImageRepository, getSelectedDiningImages } from "@/services/roomImageRepository";
 
 const facilities = [
   ["VRINDAVAN", "Fine Vegetarian Restaurant", diningVrindavan.src],
   ["CLOUD NINE", "Multi Cuisine Rooftop Family Restaurant", diningCloud9.src],
   ["CLINQ", "Casual Lounge Bar", clinqLounge.src],
-  ["TAVISHA", "Board Room", eventsBanquet.src],
-  ["TVASISTA", "Kitty Party Room", eventsBanquet.src],
-  ["TAMARA", "Pillarless Banquet / Party Hall", eventsBanquet.src],
-  ["TITIKSHA", "Board Room", eventsBanquet.src],
+  ["TAMARA", "Pillarless Banquet Hall · Up to 600 guests", eventsBanquet.src],
+  ["TAVISHA", "Engagements & Social Hall · Up to 300 guests", eventsBanquet.src],
+  ["TVASISTA", "Conferences & Gatherings · Up to 150 guests", eventsBanquet.src],
+  ["TITIKSHA", "Board Room & Meetings · Up to 60 guests", eventsBanquet.src],
   ["TRAVEL DESK", "Pickup & Drop, Vehicle on Rent", heroHotelImage.src],
 ] as const;
 
@@ -66,7 +64,7 @@ const attractions = [
   [
     "SRI LAXMI NARAYANI GOLDEN TEMPLE",
     "Located at Sripuram, the Golden Temple is a remarkable spiritual destination known for its striking golden architecture and serene surroundings.",
-    diningVrindavan.src,
+    heroHotelImage.src,
   ],
   [
     "VELLORE MUSEUM",
@@ -139,9 +137,10 @@ export function AboutUs() {
           : name === "CLINQ"
             ? "clinq"
             : null;
-    return diningType
+    const selectedUrl = diningType
       ? getSelectedDiningImages(diningImageLibrary, "aboutPage", diningType)[0]?.url
       : undefined;
+    return safePublicImageUrl(selectedUrl) ?? undefined;
   };
   const openBooking = () => setBooking(true);
   return (
@@ -171,7 +170,11 @@ export function AboutUs() {
               <a href="#welcome" className="luxury-button-ghost px-6 py-3 text-cream">
                 Explore the hotel
               </a>
-              <button onClick={openBooking} className="luxury-button luxury-button-hover px-6 py-3">
+              <button
+                type="button"
+                onClick={openBooking}
+                className="luxury-button luxury-button-hover px-6 py-3"
+              >
                 Book your stay
               </button>
             </div>
@@ -188,14 +191,15 @@ export function AboutUs() {
             <div className="about-story-copy space-y-5 text-lg text-muted-foreground">
               <p>
                 Hotel PNS Nakshatra is a contemporary 3-star luxury hotel situated in the vibrant
-                city of Vellore. Established with a vision to provide an unparalleled hotel experience
+                city of Vellore. Established with a vision to provide an unparalleled hotel
                 experience, our journey began with a dream to create a haven of comfort and luxury
                 for travelers.
               </p>
               <p>
-                Located on the bustling Chennai–Bangalore Highway, the hotel offers a serene escape
-                amidst the scenic foothills, providing guests with an oasis of tranquillity while
-                keeping the city&apos;s important destinations within easy reach.
+                Located on Arcot Main Road in Rangapuram with convenient access to the
+                Chennai–Bangalore Highway, the hotel offers a serene escape amidst the scenic
+                foothills, providing guests with an oasis of tranquillity while keeping the
+                city&apos;s important destinations within easy reach.
               </p>
             </div>
           </div>
@@ -233,6 +237,7 @@ export function AboutUs() {
                 for both rest and focus.
               </p>
               <button
+                type="button"
                 onClick={openBooking}
                 className="luxury-button luxury-button-hover mt-8 px-6 py-3"
               >
@@ -259,6 +264,7 @@ export function AboutUs() {
                 <img src={roomPremier.src} alt="Premium room details" loading="lazy" />
               </div>
               <button
+                type="button"
                 onClick={openBooking}
                 className="luxury-button luxury-button-hover mt-8 px-6 py-3"
               >
@@ -274,39 +280,40 @@ export function AboutUs() {
             <i className="text-gold">sense of occasion.</i>
           </h2>
           <div className="facility-grid">
-            {facilities.map(([name, detail, image]) => (
-              <article className="facility-item" key={name}>
-                {name === "VRINDAVAN" || name === "CLOUD NINE" || name === "CLINQ" ? (
-                  aboutDiningImage(name) ? (
-                    <img
-                      src={aboutDiningImage(name)}
-                      alt={`${name} dining at Hotel PNS Nakshatra`}
-                      loading="lazy"
-                      onError={() => {
-                        const diningType =
-                          name === "VRINDAVAN"
-                            ? "vrindavan"
-                            : name === "CLOUD NINE"
-                              ? "cloud9"
-                              : "clinq";
-                        const image = getSelectedDiningImages(
-                          diningImageLibrary,
-                          "aboutPage",
-                          diningType,
-                        )[0];
-                        if (image) diningImageRepository.reportUnavailable(image.id);
-                      }}
-                    />
-                  ) : null
-                ) : (
-                  <img src={image} alt="" loading="lazy" />
-                )}
-                <div>
-                  <p className="eyebrow text-gold">{name}</p>
-                  <p className="mt-2 text-sm text-[var(--color-ivory)]">{detail}</p>
-                </div>
-              </article>
-            ))}
+            {facilities.map(([name, detail, image]) => {
+              const isDiningFacility =
+                name === "VRINDAVAN" || name === "CLOUD NINE" || name === "CLINQ";
+              const managedDiningUrl = isDiningFacility ? aboutDiningImage(name) : undefined;
+              const facilityImageSrc = managedDiningUrl ?? image;
+              return (
+                <article className="facility-item" key={name}>
+                  <img
+                    src={facilityImageSrc}
+                    alt={`${name} — ${detail} at Hotel PNS Nakshatra`}
+                    loading="lazy"
+                    onError={() => {
+                      if (!managedDiningUrl) return;
+                      const diningType =
+                        name === "VRINDAVAN"
+                          ? "vrindavan"
+                          : name === "CLOUD NINE"
+                            ? "cloud9"
+                            : "clinq";
+                      const failed = getSelectedDiningImages(
+                        diningImageLibrary,
+                        "aboutPage",
+                        diningType,
+                      )[0];
+                      if (failed) diningImageRepository.reportUnavailable(failed.id);
+                    }}
+                  />
+                  <div>
+                    <p className="eyebrow text-gold">{name}</p>
+                    <p className="mt-2 text-sm text-[var(--color-ivory)]">{detail}</p>
+                  </div>
+                </article>
+              );
+            })}
           </div>
         </section>
         <section className="about-section about-amenities">
@@ -360,19 +367,15 @@ export function AboutUs() {
               </p>
             </div>
             <div className="attraction-grid">
-              {attractions.map(([name, detail, image]) => {
-                const isDiningImage = name === "SRI LAXMI NARAYANI GOLDEN TEMPLE";
-                const attractionImage = isDiningImage ? aboutDiningImage("VRINDAVAN") : image;
-                return (
-                  <article className="attraction-item" key={name}>
-                    {attractionImage ? <img src={attractionImage} alt="" loading="lazy" /> : null}
-                    <div>
-                      <p className="eyebrow text-gold">{name}</p>
-                      <p className="mt-3 text-sm leading-relaxed text-muted-foreground">{detail}</p>
-                    </div>
-                  </article>
-                );
-              })}
+              {attractions.map(([name, detail, image]) => (
+                <article className="attraction-item" key={name}>
+                  <img src={image} alt="" aria-hidden="true" loading="lazy" />
+                  <div>
+                    <p className="eyebrow text-gold">{name}</p>
+                    <p className="mt-3 text-sm leading-relaxed text-muted-foreground">{detail}</p>
+                  </div>
+                </article>
+              ))}
             </div>
           </div>
         </section>
@@ -400,7 +403,9 @@ export function AboutUs() {
           </div>
         </section>
       </main>
-      <Footer onBook={openBooking} />
+      <div className="readable-content">
+        <Footer onBook={openBooking} />
+      </div>
       <BookingPanel
         open={booking}
         details={{

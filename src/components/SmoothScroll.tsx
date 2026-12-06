@@ -104,6 +104,7 @@ export function SmoothScroll() {
     return () => {
       document.removeEventListener("click", handleAnchorClick);
       gsap.ticker.remove(tick);
+      gsap.ticker.lagSmoothing(500, 33);
       lenis.destroy();
       if (activeLenis === lenis) {
         activeLenis = null;

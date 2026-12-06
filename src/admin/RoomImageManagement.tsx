@@ -25,20 +25,29 @@ const filters: { id: SelectionFilter; label: string }[] = [
   { id: "gallery", label: "Gallery selected" },
 ];
 
-export function RoomImageManagement() {
+export function RoomImageManagement({ permissions = [] }: { permissions?: string[] }) {
+  const canUpload = permissions.length === 0 || permissions.includes("room_images.upload");
+  const canAddUrl = permissions.length === 0 || permissions.includes("room_images.add_url");
+  const canDelete = permissions.length === 0 || permissions.includes("room_images.delete");
+  const canEditSelections = canUpload || canAddUrl;
   const { images, warnings, error: loadError } = useRoomImageLibrary();
   const [roomType, setRoomType] = useState<RoomType>("vajra");
   const [filter, setFilter] = useState<SelectionFilter>("all");
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [failedImages, setFailedImages] = useState<Set<string>>(() => new Set());
+  const imageKey = images.map((item) => item.id).join("|");
+  const [failedState, setFailedState] = useState<{ key: string; ids: string[] }>({
+    key: "",
+    ids: [],
+  });
+  const failedImages = new Set(failedState.key === imageKey ? failedState.ids : []);
 
   const roomImages = images.filter((image) => image.roomType === roomType);
   const counts = getRoomImageCounts(images, roomType);
   const visibleImages =
     filter === "all" ? roomImages : roomImages.filter((image) => image.selections[filter]);
-  const displayedError = loadError ?? error;
+  const displayedError = error ?? loadError;
 
   const updateSelection = async (
     imageId: string,
@@ -128,6 +137,9 @@ export function RoomImageManagement() {
         collection="room"
         category={roomType}
         categoryLabel={ROOM_TYPE_LABELS[roomType]}
+        canUpload={canUpload}
+        canAddUrl={canAddUrl}
+        canDelete={canDelete}
       />
 
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -177,8 +189,8 @@ export function RoomImageManagement() {
             No {ROOM_TYPE_LABELS[roomType]} room images found
           </h3>
           <p className="mt-2 text-sm text-[#46536b]">
-            Add a valid image to <code>src/assets/rooms/{roomType}/</code> and rebuild the site.
-            Selection minimums cannot be met until an image is available.
+            Upload an image or add a public image URL above to make {ROOM_TYPE_LABELS[roomType]}{" "}
+            imagery available across the website.
           </p>
         </div>
       ) : visibleImages.length === 0 ? (
@@ -206,12 +218,12 @@ export function RoomImageManagement() {
                     loading="lazy"
                     className="size-full object-cover"
                     onError={() => {
-                      setFailedImages((current) => new Set(current).add(image.id));
-                      if (process.env.NODE_ENV === "development") {
-                        console.error(
-                          `Room image failed to load (${image.roomType}/${image.filename}): ${image.url}`,
-                        );
-                      }
+                      setFailedState((current) => {
+                        const ids = current.key === imageKey ? current.ids : [];
+                        return ids.includes(image.id)
+                          ? current
+                          : { key: imageKey, ids: [...ids, image.id] };
+                      });
                     }}
                   />
                 )}
@@ -236,7 +248,7 @@ export function RoomImageManagement() {
                         <input
                           type="checkbox"
                           checked={image.selections[destination]}
-                          disabled={saving || isLastSelected}
+                          disabled={!canEditSelections || saving || isLastSelected}
                           aria-describedby={
                             isLastSelected ? `${image.id}-${destination}-minimum` : undefined
                           }

@@ -1,12 +1,13 @@
 # Hotel PNS Nakshatra
 
-Hotel PNS Nakshatra is a hotel in Vellore, Tamil Nadu. Its website provides information about the hotel, rooms, dining, gallery, and contact options.
+Hotel PNS Nakshatra is a contemporary 3-star hotel in Vellore, Tamil Nadu (No. 171, Arcot Main Road, Rangapuram, Vellore - 632009). Its website provides information about rooms, dining, banquet halls, gallery, and contact options.
 
 ## Website
 
-- [Home](https://dx-pns.vercel.app/)
-- [About Us](https://dx-pns.vercel.app/about-us)
-- [Rooms](https://dx-pns.vercel.app/rooms)
-- [Dining](https://dx-pns.vercel.app/dining)
-- [Gallery](https://dx-pns.vercel.app/gallery)
-- [Contact](https://dx-pns.vercel.app/contact)
+- [Home](https://hotelpnsnakshatra.com/)
+- [About Us](https://hotelpnsnakshatra.com/about-us)
+- [Rooms](https://hotelpnsnakshatra.com/rooms)
+- [Dining](https://hotelpnsnakshatra.com/dining)
+- [Banquet](https://hotelpnsnakshatra.com/banquet)
+- [Gallery](https://hotelpnsnakshatra.com/gallery)
+- [Contact](https://hotelpnsnakshatra.com/contact)

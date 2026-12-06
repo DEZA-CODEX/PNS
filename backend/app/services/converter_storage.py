@@ -80,17 +80,14 @@ async def _redis_call(
     if client is None:
         settings = get_settings()
         if not settings.redis_enabled:
-            message = "Temporary conversion storage is disabled. Set REDIS_ENABLED=true."
+            logger.warning("Converter Redis storage disabled (REDIS_ENABLED=false).")
+            message = "Temporary conversion storage is currently disabled."
         elif not settings.upstash_redis_rest_url:
-            message = (
-                "Temporary conversion storage is missing its REST URL. Set "
-                "UPSTASH_REDIS_REST_URL or REDIS_KV_REST_API_URL."
-            )
+            logger.warning("Converter Redis missing REST URL configuration.")
+            message = "Temporary conversion storage is not configured."
         else:
-            message = (
-                "Temporary conversion storage is missing its writable REST token. Set "
-                "UPSTASH_REDIS_REST_TOKEN or REDIS_KV_REST_API_TOKEN."
-            )
+            logger.warning("Converter Redis missing REST token configuration.")
+            message = "Temporary conversion storage is not configured."
         raise ConverterStorageError(message)
     try:
         return await asyncio.wait_for(
@@ -263,19 +260,18 @@ async def cancel_batch(batch_id: str) -> dict[str, Any]:
 
 async def delete_batch(batch_id: str) -> None:
     batch = await get_batch(batch_id)
-    if batch is None:
-        return
-    keys = [_key("metadata", batch_id)]
-    for file_id in batch.get("file_ids", []):
-        if isinstance(file_id, str):
-            keys.extend(
-                (
-                    _key("metadata", batch_id, file_id),
-                    _key("original", batch_id, file_id),
-                    _key("result", batch_id, file_id),
+    if batch is not None:
+        keys = [_key("metadata", batch_id)]
+        for file_id in batch.get("file_ids", []):
+            if isinstance(file_id, str):
+                keys.extend(
+                    (
+                        _key("metadata", batch_id, file_id),
+                        _key("original", batch_id, file_id),
+                        _key("result", batch_id, file_id),
+                    )
                 )
-            )
-    await _delete(*keys)
+        await _delete(*keys)
     await _redis_call("release active batch", lambda client: client.srem(_active_key(), batch_id))
 
 
@@ -283,9 +279,8 @@ async def delete_batch(batch_id: str) -> None:
 def _sync_client() -> redis.Redis:
     url = get_settings().redis_url
     if not url:
-        raise ConverterStorageError(
-            "CELERY_BROKER_URL is required for converter worker storage."
-        )
+        logger.warning("Converter worker missing CELERY_BROKER_URL configuration.")
+        raise ConverterStorageError("Temporary conversion worker storage is not configured.")
     return redis.Redis.from_url(
         url,
         decode_responses=False,
@@ -342,6 +337,8 @@ def sync_update_batch(batch_id: str, updates: dict[str, Any]) -> dict[str, Any]:
     batch = sync_get_batch(batch_id)
     if batch is None:
         raise ConverterStorageError("The conversion batch has expired.")
+    if batch.get("status") == "cancelled" and updates.get("status") != "cancelled":
+        return batch
     batch.update(updates)
     _sync_set(
         _key("metadata", batch_id),
@@ -349,6 +346,10 @@ def sync_update_batch(batch_id: str, updates: dict[str, Any]) -> dict[str, Any]:
         ttl=_remaining_ttl(batch),
     )
     return batch
+
+
+def sync_delete_original(batch_id: str, file_id: str) -> None:
+    _sync_delete(_key("original", batch_id, file_id))
 
 
 def sync_get_file(batch_id: str, file_id: str) -> dict[str, Any] | None:
@@ -410,19 +411,18 @@ def sync_release_active_batch(batch_id: str) -> None:
 
 def sync_delete_batch(batch_id: str) -> None:
     batch = sync_get_batch(batch_id)
-    if batch is None:
-        return
-    keys = [_key("metadata", batch_id)]
-    for file_id in batch.get("file_ids", []):
-        if isinstance(file_id, str):
-            keys.extend(
-                (
-                    _key("metadata", batch_id, file_id),
-                    _key("original", batch_id, file_id),
-                    _key("result", batch_id, file_id),
+    if batch is not None:
+        keys = [_key("metadata", batch_id)]
+        for file_id in batch.get("file_ids", []):
+            if isinstance(file_id, str):
+                keys.extend(
+                    (
+                        _key("metadata", batch_id, file_id),
+                        _key("original", batch_id, file_id),
+                        _key("result", batch_id, file_id),
+                    )
                 )
-            )
-    _sync_delete(*keys)
+        _sync_delete(*keys)
     sync_release_active_batch(batch_id)
 
 

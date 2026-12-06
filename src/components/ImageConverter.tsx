@@ -12,8 +12,11 @@ import {
   UploadCloud,
   X,
 } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { converterFetch } from "@/lib/converter-client";
+
+const MAX_FILE_BYTES = 6 * 1024 * 1024;
+const MAX_POLL_DURATION_MS = 10 * 60 * 1000;
 
 type ConversionStatus = "Waiting" | "Processing" | "Completed" | "Failed";
 
@@ -123,15 +126,42 @@ async function downloadResponse(path: string, filename: string) {
   window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
 }
 
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new DOMException("Aborted", "AbortError"));
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      window.clearTimeout(timer);
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 export function ImageConverter() {
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const pollControllerRef = useRef<AbortController | null>(null);
+  const activeBatchIdRef = useRef<string | null>(null);
   const [items, setItems] = useState<ConversionItem[]>([]);
   const [batchId, setBatchId] = useState<string | null>(null);
   const [isConverting, setIsConverting] = useState(false);
+  const [isCancelling, setIsCancelling] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [downloading, setDownloading] = useState<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      pollControllerRef.current?.abort();
+    };
+  }, []);
 
   const summary = useMemo(() => {
     const completed = items.filter((item) => item.status === "Completed").length;
@@ -149,20 +179,27 @@ export function ImageConverter() {
   }, [items]);
 
   const addFiles = (selectedFiles: File[]) => {
+    if (isConverting) return;
     const accepted: File[] = [];
-    const rejected: string[] = [];
+    const rejectedType: string[] = [];
+    const rejectedSize: string[] = [];
     for (const file of selectedFiles) {
-      if (ACCEPTED_TYPES.has(file.type) || ACCEPTED_EXTENSIONS.test(file.name)) {
-        accepted.push(file);
+      if (!(ACCEPTED_TYPES.has(file.type) || ACCEPTED_EXTENSIONS.test(file.name))) {
+        rejectedType.push(file.name);
+      } else if (file.size > MAX_FILE_BYTES) {
+        rejectedSize.push(file.name);
       } else {
-        rejected.push(file.name);
+        accepted.push(file);
       }
     }
-    if (rejected.length) {
-      setError(`Unsupported file type: ${rejected.join(", ")}`);
-    } else {
-      setError(null);
+    const messages: string[] = [];
+    if (rejectedType.length) {
+      messages.push(`Unsupported file type: ${rejectedType.join(", ")}`);
     }
+    if (rejectedSize.length) {
+      messages.push(`Exceeds 6 MB per-file limit: ${rejectedSize.join(", ")}`);
+    }
+    setError(messages.length ? messages.join(". ") : null);
     if (accepted.length) {
       setItems((current) => [
         ...current,
@@ -170,6 +207,7 @@ export function ImageConverter() {
       ]);
       setNotice(`${accepted.length} image${accepted.length === 1 ? "" : "s"} added to the queue.`);
       setBatchId(null);
+      activeBatchIdRef.current = null;
     }
   };
 
@@ -188,25 +226,55 @@ export function ImageConverter() {
 
   const clearQueue = async () => {
     if (isConverting) return;
+    let fallbackNotice: string | null = null;
     if (batchId) {
       try {
         await converterFetch(`/convert/${encodeURIComponent(batchId)}`, { method: "DELETE" });
       } catch {
-        setNotice("The local queue was cleared; the temporary batch will expire automatically.");
+        fallbackNotice =
+          "The local queue was cleared; the temporary batch will expire automatically.";
       }
     }
     setItems([]);
     setBatchId(null);
+    activeBatchIdRef.current = null;
     setError(null);
-    setNotice(null);
+    setNotice(fallbackNotice);
+  };
+
+  const cancelConversion = async () => {
+    if (!isConverting || isCancelling) return;
+    setIsCancelling(true);
+    pollControllerRef.current?.abort();
+    const currentBatchId = activeBatchIdRef.current ?? batchId;
+    if (currentBatchId) {
+      try {
+        await converterFetch(`/convert/${encodeURIComponent(currentBatchId)}`, {
+          method: "DELETE",
+        });
+      } catch {
+        // Server will expire the batch automatically if the cancel request fails.
+      }
+    }
+    setBatchId(null);
+    activeBatchIdRef.current = null;
+    setError(null);
+    setNotice("The conversion batch was cancelled.");
+    setIsCancelling(false);
+    setIsConverting(false);
   };
 
   const startConversion = async () => {
     if (!items.length || isConverting) return;
+    pollControllerRef.current?.abort();
+    const controller = new AbortController();
+    pollControllerRef.current = controller;
     setIsConverting(true);
+    setIsCancelling(false);
     setError(null);
     setNotice("Processing images in selection order...");
     setBatchId(null);
+    activeBatchIdRef.current = null;
     setItems((current) =>
       current.map((item) => ({
         ...item,
@@ -225,28 +293,49 @@ export function ImageConverter() {
       for (const item of items) {
         form.append("files", item.file, item.file.name);
       }
-      const response = await converterFetch("/convert/", { method: "POST", body: form });
+      const response = await converterFetch("/convert/", {
+        method: "POST",
+        body: form,
+        timeoutMs: 120_000,
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(120_000)]),
+      });
+      const responsePayload = (await response.json().catch(() => ({}))) as {
+        batch_id?: string;
+        detail?: string;
+        error?: { message?: string };
+      };
       if (!response.ok) {
-        const body = (await response.json().catch(() => null)) as {
-          error?: { message?: string };
-        } | null;
-        throw new Error(body?.error?.message ?? "The conversion batch could not be started.");
+        throw new Error(
+          responsePayload.error?.message ??
+            responsePayload.detail ??
+            "The conversion batch could not be started.",
+        );
       }
-      const created = (await response.json()) as { batch_id?: string };
-      if (!created.batch_id) throw new Error("The conversion batch ID was missing.");
-      const createdBatchId = created.batch_id;
+      if (!responsePayload.batch_id) throw new Error("The conversion batch ID was missing.");
+      const createdBatchId = responsePayload.batch_id;
+      activeBatchIdRef.current = createdBatchId;
       setBatchId(createdBatchId);
       setNotice("Batch queued. Processing will continue in selection order...");
 
-      while (true) {
-        await new Promise((resolve) => window.setTimeout(resolve, 1000));
+      const startedAt = Date.now();
+      while (!controller.signal.aborted) {
+        if (Date.now() - startedAt > MAX_POLL_DURATION_MS) {
+          throw new Error("Conversion timed out while waiting for status updates.");
+        }
+        await sleep(1000, controller.signal);
         const statusResponse = await converterFetch(
           `/convert/${encodeURIComponent(createdBatchId)}/status`,
+          {
+            signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]),
+          },
         );
         if (!statusResponse.ok) {
           throw new Error("The conversion status is no longer available.");
         }
-        const status = (await statusResponse.json()) as BatchStatus;
+        const status = (await statusResponse.json().catch(() => null)) as BatchStatus | null;
+        if (!status || !Array.isArray(status.images)) {
+          throw new Error("The conversion status response was invalid.");
+        }
         setItems((current) =>
           status.images.reduce((updated, item) => mergeServerItem(updated, item), current),
         );
@@ -260,9 +349,13 @@ export function ImageConverter() {
         }
       }
     } catch (reason: unknown) {
+      if (controller.signal.aborted) return;
       setError(reason instanceof Error ? reason.message : "The conversion was interrupted.");
       setNotice(null);
     } finally {
+      if (pollControllerRef.current === controller) {
+        pollControllerRef.current = null;
+      }
       setIsConverting(false);
     }
   };
@@ -320,12 +413,13 @@ export function ImageConverter() {
             <div
               onDragOver={(event) => {
                 event.preventDefault();
-                setIsDragging(true);
+                if (!isConverting) setIsDragging(true);
               }}
               onDragLeave={() => setIsDragging(false)}
               onDrop={(event) => {
                 event.preventDefault();
                 setIsDragging(false);
+                if (isConverting) return;
                 addFiles(Array.from(event.dataTransfer.files));
               }}
               className={`rounded-3xl border-2 border-dashed p-8 text-center transition-colors ${
@@ -356,7 +450,7 @@ export function ImageConverter() {
                 className="hidden"
               />
               <p className="mt-4 text-xs text-[#46536b]">
-                JPEG, PNG, WebP, GIF, TIFF, BMP, and AVIF
+                JPEG, PNG, WebP, GIF, TIFF, BMP, and AVIF · Up to 6 MB per image
               </p>
             </div>
 
@@ -411,7 +505,12 @@ export function ImageConverter() {
                         <p className="mt-1 text-xs text-[#46536b]">
                           {formatBytes(item.file.size)} · {item.status}
                           {item.status === "Completed" && item.convertedSize !== null
-                            ? ` · ${formatBytes(item.convertedSize)} · ${item.reductionPercent}% change`
+                            ? ` · ${formatBytes(item.convertedSize)}${
+                                item.reductionPercent !== null &&
+                                Number.isFinite(item.reductionPercent)
+                                  ? ` · ${item.reductionPercent}% change`
+                                  : ""
+                              }`
                             : ""}
                         </p>
                         {item.error ? (
@@ -428,7 +527,7 @@ export function ImageConverter() {
                           <button
                             type="button"
                             onClick={() => void downloadItem(item)}
-                            disabled={downloading !== null}
+                            disabled={!batchId || !item.fileId || downloading !== null}
                             className="inline-flex items-center gap-1.5 rounded-full bg-[#051838] px-3 py-2 text-xs text-white disabled:opacity-50"
                           >
                             <Download className="h-3.5 w-3.5" /> Download
@@ -499,10 +598,21 @@ export function ImageConverter() {
               )}
               {isConverting ? "Converting..." : "Start conversion"}
             </button>
+            {isConverting ? (
+              <button
+                type="button"
+                onClick={() => void cancelConversion()}
+                disabled={isCancelling}
+                className="flex w-full items-center justify-center gap-2 rounded-full border border-red-300/60 bg-red-500/15 px-4 py-3 text-xs uppercase tracking-[0.12em] text-red-100 hover:bg-red-500/25 disabled:opacity-40"
+              >
+                <X className="h-4 w-4" />
+                {isCancelling ? "Cancelling..." : "Cancel conversion"}
+              </button>
+            ) : null}
             <button
               type="button"
               onClick={() => void downloadAll()}
-              disabled={!summary.completed || downloading !== null}
+              disabled={!batchId || !summary.completed || downloading !== null}
               className="flex w-full items-center justify-center gap-2 rounded-full border border-white/25 px-4 py-3 text-xs uppercase tracking-[0.12em] disabled:cursor-not-allowed disabled:opacity-35"
             >
               <Archive className="h-4 w-4" /> Download all ({summary.completed})

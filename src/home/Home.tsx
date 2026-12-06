@@ -33,10 +33,15 @@ export function Home({ contactOpen = false }: { contactOpen?: boolean }) {
   });
   const root = useRef<HTMLElement>(null);
   const openBooking = useCallback((details?: BookingDetails, roomId?: string) => {
-    if (details) setBookingDetails(details);
+    if (details && Array.isArray(details.roomTypes)) {
+      setBookingDetails(details);
+    }
     setInitialRoomId(roomId);
     setBooking(true);
   }, []);
+  const handleBookClick = useCallback(() => {
+    openBooking();
+  }, [openBooking]);
   useEffect(() => {
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     const cleanup = root.current ? setupHomeAnimations(root.current) : undefined;
@@ -46,7 +51,7 @@ export function Home({ contactOpen = false }: { contactOpen?: boolean }) {
   }, []);
   return (
     <>
-      <Navbar onBook={openBooking} />
+      <Navbar onBook={handleBookClick} />
       <main ref={root} className="readable-content relative">
         <Hero onBook={openBooking} />
         <AboutPreview />
@@ -57,8 +62,10 @@ export function Home({ contactOpen = false }: { contactOpen?: boolean }) {
         <GalleryPreview />
         <Testimonials />
         <LocationPreview />
-        <Footer onBook={openBooking} />
       </main>
+      <div className="readable-content">
+        <Footer onBook={handleBookClick} />
+      </div>
       <BookingPanel
         open={booking}
         details={bookingDetails}

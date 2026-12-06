@@ -19,12 +19,15 @@ from app.core.admin_types import AdminContext
 from app.core.config import get_settings
 from app.core.database import get_db_session
 from app.core.dependencies import require_permission
+from app.core.rate_limit import FixedWindowRateLimiter
 from app.core.responses import JSONResponse
+from app.repositories.admin_repository import write_audit_event
 
 logger = logging.getLogger("pns.api.admin_jobs")
 router = APIRouter()
 Database = Annotated[AsyncSession, Depends(get_db_session)]
 CELERY_CONNECTIVITY_TEST_TASK = "pns.tasks.celery_connectivity_test"
+_celery_probe_limiter = FixedWindowRateLimiter("celery-probe", maximum=10, window_seconds=60)
 
 
 class CreateJobRequest(BaseModel):
@@ -61,7 +64,7 @@ async def list_jobs(
     ]
     | None = None,
     job_type: Literal["cache.invalidate_images"] | None = Query(default=None, alias="type"),
-    page: int = Query(default=1, ge=1),
+    page: int = Query(default=1, ge=1, le=10000),
     page_size: int = Query(default=20, ge=1, le=100),
 ) -> JSONResponse:
     conditions: list[str] = []
@@ -116,7 +119,7 @@ async def create_job(
     actor: Annotated[AdminContext, Depends(require_permission("jobs.create"))],
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> JSONResponse:
-    key = (idempotency_key or str(uuid4())).strip()
+    key = str(uuid4()) if idempotency_key is None else idempotency_key.strip()
     if not key or len(key) > 200:
         return JSONResponse(
             {
@@ -152,13 +155,25 @@ async def create_job(
         },
     )
     inserted = result.first()
+    if inserted is not None:
+        await write_audit_event(
+            db,
+            actor.user["id"],
+            "jobs.create",
+            "background_job",
+            str(job_id),
+            "success",
+            getattr(request.state, "request_id", "unknown"),
+            {"jobType": body.job_type},
+        )
     await db.commit()
     if inserted is None:
         existing = await db.execute(
             text(
                 """
                 SELECT id, task_id, job_type, queue_name, status, progress, result_summary,
-                       error_message, retry_count, created_at, updated_at, started_at, completed_at
+                       error_message, retry_count, created_at, updated_at, started_at, completed_at,
+                       actor_user_id
                   FROM public.background_jobs
                  WHERE idempotency_key = :idempotency_key
                 """
@@ -168,10 +183,28 @@ async def create_job(
         existing_job = existing.first()
         if existing_job is None:
             raise RuntimeError("The idempotent background job could not be retrieved.")
+        existing_mapping = existing_job._mapping
+        existing_actor = existing_mapping.get("actor_user_id")
+        if (
+            str(existing_actor) != str(actor.user["id"])
+            or existing_mapping.get("job_type") != body.job_type
+        ):
+            return JSONResponse(
+                {
+                    "success": False,
+                    "error": {
+                        "code": "idempotency_conflict",
+                        "message": "This Idempotency-Key was already used for a different request.",
+                    },
+                    "requestId": getattr(request.state, "request_id", "unknown"),
+                },
+                status_code=409,
+                headers={"Cache-Control": "no-store"},
+            )
         return JSONResponse(
             {
                 "success": True,
-                "job": _job_response(existing_job._mapping),
+                "job": _job_response(existing_mapping),
                 "dispatch": "already_exists",
                 "requestId": getattr(request.state, "request_id", "unknown"),
             },
@@ -299,9 +332,22 @@ async def create_job(
 @router.post("/diagnostics/celery", status_code=202)
 async def enqueue_celery_connectivity_test(
     request: Request,
-    _: Annotated[AdminContext, Depends(require_permission("jobs.read"))],
+    db: Database,
+    actor: Annotated[AdminContext, Depends(require_permission("jobs.create"))],
 ) -> JSONResponse:
     request_id = getattr(request.state, "request_id", "unknown")
+    if not await _celery_probe_limiter.allow(str(actor.user["id"])):
+        return JSONResponse(
+            {
+                "success": False,
+                "requestId": request_id,
+                "error": {
+                    "code": "rate_limited",
+                    "message": "Too many connectivity tests requested. Try again shortly.",
+                },
+            },
+            status_code=429,
+        )
     if not get_settings().redis_url:
         logger.warning(
             "%s",
@@ -377,6 +423,20 @@ async def enqueue_celery_connectivity_test(
             sort_keys=True,
         ),
     )
+    if hasattr(db, "execute") and hasattr(db, "commit"):
+        try:
+            await write_audit_event(
+                db,
+                actor.user["id"],
+                "jobs.diagnostics.celery",
+                "celery",
+                published_task.id or task_id,
+                "success",
+                request_id,
+            )
+            await db.commit()
+        except Exception:
+            logger.warning("Failed to record Celery connectivity test audit event.", exc_info=True)
     return JSONResponse(
         {
             "success": True,

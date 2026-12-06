@@ -181,13 +181,30 @@ def _retry_or_fail(
         )
         raise task.retry(exc=error, countdown=min(2**retry_count, 60))
 
-    _update_job(
-        job_id,
-        status="failed",
-        retry_count=retry_count,
-        error_message=f"Task failed after retries ({type(error).__name__}).",
-        completed=True,
-    )
+    try:
+        _update_job(
+            job_id,
+            status="failed",
+            retry_count=retry_count,
+            error_message=f"Task failed after retries ({type(error).__name__}).",
+            completed=True,
+        )
+    except SQLAlchemyError as database_error:
+        _log_task_event(
+            logging.ERROR,
+            "background_task_status_update_failed",
+            task_name=task.name,
+            task_id=task.request.id,
+            job_id=job_id,
+            job_type="cache.invalidate_images",
+            queue_name=queue_name,
+            started_at=execution_started_at,
+            started_monotonic=started_at,
+            retry_count=retry_count,
+            request_id=_task_request_id(task),
+            final_status="failed",
+            failure_reason=type(database_error).__name__,
+        )
     _log_task_event(
         logging.ERROR,
         "background_task_failed",
@@ -395,6 +412,7 @@ def dispatch_pending_jobs(self) -> dict[str, int]:
     failed_job_ids: list[str] = []
     failed_dispatch_ids: list[str] = []
     try:
+        claimed_jobs: list[dict[str, Any]] = []
         with get_worker_engine().begin() as connection:
             jobs = connection.execute(
                 text(
@@ -449,7 +467,6 @@ def dispatch_pending_jobs(self) -> dict[str, int]:
                         failure_reason="unsupported_job_type",
                     )
                     continue
-                task_name, target_queue = task
                 if job["status"] == "queued":
                     connection.execute(
                         text(
@@ -461,83 +478,99 @@ def dispatch_pending_jobs(self) -> dict[str, int]:
                         ),
                         {"job_id": job["id"]},
                     )
-                try:
-                    celery_app.send_task(
-                        task_name,
-                        args=[job_id],
-                        task_id=job["task_id"],
-                        queue=target_queue,
-                        headers={
-                            "background_job_id": job_id,
-                            "correlation_id": job_id,
-                            "job_type": job["job_type"],
-                        },
-                    )
-                except (OperationalError, redis.RedisError, OSError, TimeoutError) as error:
-                    connection.execute(
-                        text(
-                            """
-                            UPDATE public.background_jobs
-                               SET dispatch_attempts = dispatch_attempts + 1,
-                                   error_message = :error_message,
-                                   updated_at = now()
-                             WHERE id = :job_id
-                            """
-                        ),
-                        {
-                            "job_id": job["id"],
-                            "error_message": f"Broker publish failed ({type(error).__name__}).",
-                        },
-                    )
-                    failures += 1
-                    failed_job_ids.append(job_id)
-                    failed_dispatch_ids.append(job_id)
-                    _log_task_event(
-                        logging.WARNING,
-                        "background_job_dispatch_failed",
-                        task_name=task_name,
-                        task_id=str(job["task_id"]),
-                        job_id=job_id,
-                        job_type=str(job["job_type"]),
-                        queue_name=target_queue,
-                        started_at=execution_started_at,
-                        started_monotonic=started_at,
-                        retry_count=int(job["retry_count"]),
-                        request_id=_task_request_id(self),
-                        final_status="pending",
-                        failure_reason=type(error).__name__,
-                    )
-                    continue
-                connection.execute(
-                    text(
-                        """
-                        UPDATE public.background_jobs
-                           SET status = 'queued',
-                               dispatched_at = now(),
-                               dispatch_attempts = dispatch_attempts + 1,
-                               error_message = NULL,
-                               updated_at = now()
-                         WHERE id = :job_id AND status = 'pending'
-                        """
-                    ),
-                    {"job_id": job["id"]},
+                claimed_jobs.append(dict(job))
+
+        # Release the row locks and DB connection before issuing broker network I/O.
+        outcomes: list[tuple[dict[str, Any], str, str, Exception | None]] = []
+        for job in claimed_jobs:
+            job_id = str(job["id"])
+            task_name, target_queue = TASKS_BY_TYPE[job["job_type"]]
+            try:
+                celery_app.send_task(
+                    task_name,
+                    args=[job_id],
+                    task_id=job["task_id"],
+                    queue=target_queue,
+                    headers={
+                        "background_job_id": job_id,
+                        "correlation_id": job_id,
+                        "job_type": job["job_type"],
+                    },
                 )
-                dispatched += 1
-                published_job_ids.append(job_id)
-                _log_task_event(
-                    logging.INFO,
-                    "background_job_published",
-                    task_name=task_name,
-                    task_id=str(job["task_id"]),
-                    job_id=job_id,
-                    job_type=str(job["job_type"]),
-                    queue_name=target_queue,
-                    started_at=execution_started_at,
-                    started_monotonic=started_at,
-                    retry_count=int(job["retry_count"]),
-                    request_id=_task_request_id(self),
-                    final_status="queued",
-                )
+            except (OperationalError, redis.RedisError, OSError, TimeoutError) as error:
+                outcomes.append((job, task_name, target_queue, error))
+            else:
+                outcomes.append((job, task_name, target_queue, None))
+
+        if outcomes:
+            with get_worker_engine().begin() as connection:
+                for job, task_name, target_queue, error in outcomes:
+                    job_id = str(job["id"])
+                    if error is not None:
+                        connection.execute(
+                            text(
+                                """
+                                UPDATE public.background_jobs
+                                   SET dispatch_attempts = dispatch_attempts + 1,
+                                       error_message = :error_message,
+                                       updated_at = now()
+                                 WHERE id = :job_id
+                                """
+                            ),
+                            {
+                                "job_id": job["id"],
+                                "error_message": f"Broker publish failed ({type(error).__name__}).",
+                            },
+                        )
+                        failures += 1
+                        failed_job_ids.append(job_id)
+                        failed_dispatch_ids.append(job_id)
+                        _log_task_event(
+                            logging.WARNING,
+                            "background_job_dispatch_failed",
+                            task_name=task_name,
+                            task_id=str(job["task_id"]),
+                            job_id=job_id,
+                            job_type=str(job["job_type"]),
+                            queue_name=target_queue,
+                            started_at=execution_started_at,
+                            started_monotonic=started_at,
+                            retry_count=int(job["retry_count"]),
+                            request_id=_task_request_id(self),
+                            final_status="pending",
+                            failure_reason=type(error).__name__,
+                        )
+                    else:
+                        connection.execute(
+                            text(
+                                """
+                                UPDATE public.background_jobs
+                                   SET status = 'queued',
+                                       dispatched_at = now(),
+                                       dispatch_attempts = dispatch_attempts + 1,
+                                       error_message = NULL,
+                                       updated_at = now()
+                                 WHERE id = :job_id AND status = 'pending'
+                                """
+                            ),
+                            {"job_id": job["id"]},
+                        )
+                        dispatched += 1
+                        published_job_ids.append(job_id)
+                        _log_task_event(
+                            logging.INFO,
+                            "background_job_published",
+                            task_name=task_name,
+                            task_id=str(job["task_id"]),
+                            job_id=job_id,
+                            job_type=str(job["job_type"]),
+                            queue_name=target_queue,
+                            started_at=execution_started_at,
+                            started_monotonic=started_at,
+                            retry_count=int(job["retry_count"]),
+                            request_id=_task_request_id(self),
+                            final_status="queued",
+                        )
     except SQLAlchemyError as error:
         _log_task_event(
             logging.ERROR,

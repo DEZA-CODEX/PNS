@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from datetime import date, datetime, timezone
 from typing import Annotated, Any
 from uuid import UUID
@@ -9,11 +10,12 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import ValidationError
 from sqlalchemy import text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.database import get_db_session
+from app.core.database import _is_connectivity_error, get_db_session
 from app.core.dependencies import AdminContext, require_permission
+from app.core.exceptions import ServiceUnavailableError
 from app.repositories.admin_repository import write_audit_event
 from hotel_management.backend.schemas.hotel_admin import (
     BanquetPackagePatch,
@@ -45,13 +47,30 @@ def _request_id(request: Request) -> str:
     return getattr(request.state, "request_id", "unknown")
 
 
+def _validation_message(error: ValidationError) -> str:
+    errors = error.errors()
+    if errors:
+        return str(errors[0].get("msg") or "Invalid request payload.")
+    return "Invalid request payload."
+
+
 def _database_error(error: Exception) -> HTTPException:
-    if "undefinedtable" in str(error).lower() or "does not exist" in str(error).lower():
-        logger.warning("Hotel database migration is missing: %s", type(error).__name__)
-        return HTTPException(
-            status_code=503,
-            detail="Hotel database migrations are not installed. No mock data is available.",
-        )
+    if isinstance(error, ServiceUnavailableError):
+        return HTTPException(status_code=503, detail=str(error))
+    if isinstance(error, SQLAlchemyError):
+        if _is_connectivity_error(error):
+            return HTTPException(
+                status_code=503,
+                detail="The database is temporarily unavailable. Please try again later.",
+            )
+        orig = getattr(error, "orig", None)
+        sqlstate = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
+        if sqlstate == "42P01":
+            logger.warning("Hotel database migration is missing (SQLSTATE 42P01).")
+            return HTTPException(
+                status_code=503,
+                detail="Hotel inventory service is temporarily unavailable.",
+            )
     logger.exception("Hotel admin catalog database operation failed.")
     return HTTPException(status_code=500, detail="Hotel database operation failed.")
 
@@ -151,14 +170,40 @@ async def _patch_specification(
         f"{key} = :{key}" for key in SpecificationPatch.model_fields if key in updates
     )
     try:
+        current_result = await db.execute(
+            text(f"SELECT value_type FROM {table} WHERE id = :id FOR UPDATE"),
+            {"id": specification_id},
+        )
+        current_spec = current_result.mappings().first()
+        if current_spec is None:
+            await db.rollback()
+            raise HTTPException(status_code=404, detail="Specification not found.")
+        if (
+            "value_type" in updates
+            and updates["value_type"] != current_spec["value_type"]
+        ):
+            assignment_table = (
+                _ROOM_ASSIGNMENT_TABLE
+                if table == _ROOM_SPEC_TABLE
+                else _BANQUET_ASSIGNMENT_TABLE
+            )
+            in_use = await db.execute(
+                text(
+                    f"SELECT EXISTS (SELECT 1 FROM {assignment_table} WHERE specification_id = :id)"
+                ),
+                {"id": specification_id},
+            )
+            if in_use.scalar_one():
+                await db.rollback()
+                raise HTTPException(
+                    status_code=409,
+                    detail="Cannot change specification type while assigned values exist.",
+                )
         result = await db.execute(
             text(f"UPDATE {table} SET {assignments}, updated_at = :updated_at WHERE id = :id RETURNING *"),
             updates,
         )
-        row = result.mappings().first()
-        if row is None:
-            await db.rollback()
-            raise HTTPException(status_code=404, detail="Specification not found.")
+        row = result.mappings().one()
         await _audit(db, actor, request, action, target_type, specification_id)
         await db.commit()
         return {"success": True, "requestId": _request_id(request), "item": dict(row)}
@@ -206,12 +251,20 @@ async def _archive_specification(
 
 def _value_matches_type(value_type: str, value: Any) -> bool:
     if value_type == "text":
-        return isinstance(value, str)
+        return isinstance(value, str) and len(value) <= 2000
     if value_type == "number":
-        return isinstance(value, (int, float)) and not isinstance(value, bool)
+        return (
+            isinstance(value, (int, float))
+            and not isinstance(value, bool)
+            and math.isfinite(value)
+        )
     if value_type == "boolean":
         return isinstance(value, bool)
-    return True
+    try:
+        encoded = json.dumps(value, allow_nan=False)
+    except (TypeError, ValueError):
+        return False
+    return len(encoded.encode("utf-8")) <= 16_384
 
 
 async def _list_assignments(
@@ -256,7 +309,13 @@ async def _replace_assignments(
     target_type: str,
 ) -> dict[str, Any]:
     try:
-        await _ensure_exists(db, owner_table, owner_id, "Room type" if owner_column == "room_type_id" else "Banquet hall")
+        owner_label = "Room type" if owner_column == "room_type_id" else "Banquet hall"
+        owner_lock = await db.execute(
+            text(f"SELECT 1 FROM {owner_table} WHERE id = :id FOR UPDATE"),
+            {"id": owner_id},
+        )
+        if owner_lock.first() is None:
+            raise HTTPException(status_code=404, detail=f"{owner_label} not found.")
         spec_ids = list(payload.values)
         specs: dict[UUID, str] = {}
         if spec_ids:
@@ -277,15 +336,25 @@ async def _replace_assignments(
                 if not _value_matches_type(specs[spec_id], value):
                     raise HTTPException(
                         status_code=422,
-                        detail=f"The assigned value for specification {spec_id} must be {specs[spec_id]}.",
+                        detail=f"The assigned value for specification {spec_id} must be a valid {specs[spec_id]}.",
                     )
 
         await db.execute(
-            text(f"DELETE FROM {assignment_table} WHERE {owner_column} = :owner_id"),
+            text(f"""
+                DELETE FROM {assignment_table} AS a
+                USING {specification_table} AS s
+                WHERE a.specification_id = s.id
+                  AND a.{owner_column} = :owner_id
+                  AND NOT s.is_archived
+            """),
             {"owner_id": owner_id},
         )
         values = [
-            {"owner_id": owner_id, "specification_id": spec_id, "value": json.dumps(value)}
+            {
+                "owner_id": owner_id,
+                "specification_id": spec_id,
+                "value": json.dumps(value, allow_nan=False),
+            }
             for spec_id, value in payload.values.items()
         ]
         if values:
@@ -304,6 +373,12 @@ async def _replace_assignments(
     except HTTPException:
         await db.rollback()
         raise
+    except IntegrityError as error:
+        await db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Specification assignments conflicted with a concurrent update. Please retry.",
+        ) from error
     except Exception as error:
         await db.rollback()
         raise _database_error(error) from error
@@ -408,12 +483,15 @@ async def _validate_banquet_package(
     if package_id is None:
         return
     result = await db.execute(
-        text("SELECT hall_id FROM public.pns_banquet_packages WHERE id = :id"),
+        text("SELECT hall_id, is_active FROM public.pns_banquet_packages WHERE id = :id"),
         {"id": package_id},
     )
     package = result.mappings().first()
-    if package is None or package["hall_id"] != hall_id:
-        raise HTTPException(status_code=422, detail="The package must belong to the selected banquet hall.")
+    if package is None or package["hall_id"] != hall_id or not package["is_active"]:
+        raise HTTPException(
+            status_code=422,
+            detail="The package must be active and belong to the selected banquet hall.",
+        )
 
 
 async def _patch_rate_plan(
@@ -428,28 +506,43 @@ async def _patch_rate_plan(
     *,
     banquet: bool,
 ) -> dict[str, Any]:
-    updates = payload.model_dump(exclude_unset=True)
+    allowed_fields = (
+        BanquetRatePlanPatch.model_fields if banquet else RoomRatePlanPatch.model_fields
+    )
+    raw_updates = payload.model_dump(exclude_unset=True)
+    updates = {k: raw_updates[k] for k in allowed_fields if k in raw_updates}
     if not updates:
         raise HTTPException(status_code=400, detail="No supported fields were provided.")
     projection = _rate_plan_projection(banquet=banquet)
     try:
         current_result = await db.execute(
-            text(f"SELECT {projection} FROM {table} WHERE id = :id"),
+            text(f"SELECT {projection} FROM {table} WHERE id = :id FOR UPDATE"),
             {"id": rate_plan_id},
         )
         current = current_result.mappings().first()
         if current is None:
             raise HTTPException(status_code=404, detail="Rate plan not found.")
         if banquet:
+            target_hall_id = updates.get("hall_id", current["hall_id"])
+            if target_hall_id != current["hall_id"]:
+                used = await db.execute(
+                    text("SELECT EXISTS (SELECT 1 FROM public.pns_banquet_reservations WHERE rate_plan_id = :id)"),
+                    {"id": rate_plan_id},
+                )
+                if used.scalar_one():
+                    raise HTTPException(
+                        status_code=409,
+                        detail="Cannot reassign a banquet rate plan referenced by reservations.",
+                    )
             await _ensure_exists(
                 db,
                 "public.pns_banquet_halls",
-                updates.get("hall_id", current["hall_id"]),
+                target_hall_id,
                 "Banquet hall",
             )
             await _validate_banquet_package(
                 db,
-                updates.get("hall_id", current["hall_id"]),
+                target_hall_id,
                 updates.get("package_id", current["package_id"]),
             )
             if updates.get("pricing_model", current["pricing_model"]) == "package" and updates.get(
@@ -457,6 +550,16 @@ async def _patch_rate_plan(
             ) is None:
                 raise HTTPException(status_code=422, detail="A package rate plan must reference a banquet package.")
         elif "room_type_id" in updates:
+            if updates["room_type_id"] != current["room_type_id"]:
+                used = await db.execute(
+                    text("SELECT EXISTS (SELECT 1 FROM public.pns_booking_rooms WHERE rate_plan_id = :id)"),
+                    {"id": rate_plan_id},
+                )
+                if used.scalar_one():
+                    raise HTTPException(
+                        status_code=409,
+                        detail="Cannot reassign a room rate plan referenced by bookings.",
+                    )
             await _ensure_exists(db, "public.pns_room_types", updates["room_type_id"], "Room type")
 
         valid_dates_changed = "valid_from" in updates or "valid_to" in updates
@@ -738,7 +841,7 @@ async def create_room_daily_rate(
         raise
     except ValidationError as error:
         await db.rollback()
-        raise HTTPException(status_code=422, detail=str(error)) from error
+        raise HTTPException(status_code=422, detail=_validation_message(error)) from error
     except IntegrityError as error:
         await db.rollback()
         raise HTTPException(status_code=409, detail="A rate override or adjustment already exists at that priority.") from error
@@ -756,7 +859,8 @@ async def patch_room_daily_rate(
     request: Request,
     actor: Annotated[AdminContext, Depends(require_permission("rooms.pricing.manage"))],
 ) -> dict[str, Any]:
-    updates = payload.model_dump(exclude_unset=True)
+    raw_updates = payload.model_dump(exclude_unset=True)
+    updates = {k: raw_updates[k] for k in DailyRatePatch.model_fields if k in raw_updates}
     if not updates:
         raise HTTPException(status_code=400, detail="No supported fields were provided.")
     try:
@@ -764,6 +868,7 @@ async def patch_room_daily_rate(
             text("""
                 SELECT * FROM public.pns_room_daily_rates
                 WHERE id = :id AND rate_plan_id = :rate_plan_id
+                FOR UPDATE
             """),
             {"id": daily_rate_id, "rate_plan_id": rate_plan_id},
         )
@@ -775,13 +880,15 @@ async def patch_room_daily_rate(
         )}
         merged.update(updates)
         DailyRatePayload.model_validate(merged)
+        assignments_list = [f"{key} = :{key}" for key in DailyRatePatch.model_fields if key in updates]
+        assignments_list.extend(["updated_by = :updated_by", "updated_at = :updated_at"])
         updates.update(
             id=daily_rate_id,
             rate_plan_id=rate_plan_id,
             updated_by=actor.user["id"],
             updated_at=datetime.now(timezone.utc),
         )
-        assignments = ", ".join(f"{key} = :{key}" for key in updates if key not in {"id", "rate_plan_id"})
+        assignments = ", ".join(assignments_list)
         result = await db.execute(
             text(f"""
                 UPDATE public.pns_room_daily_rates SET {assignments}
@@ -798,7 +905,7 @@ async def patch_room_daily_rate(
         raise
     except ValidationError as error:
         await db.rollback()
-        raise HTTPException(status_code=422, detail=str(error)) from error
+        raise HTTPException(status_code=422, detail=_validation_message(error)) from error
     except IntegrityError as error:
         await db.rollback()
         raise HTTPException(status_code=409, detail="A rate override or adjustment already exists at that priority.") from error
@@ -995,14 +1102,15 @@ async def patch_banquet_package(
     request: Request,
     actor: Annotated[AdminContext, Depends(require_permission("banquet.pricing.manage"))],
 ) -> dict[str, Any]:
-    updates = payload.model_dump(exclude_unset=True)
+    raw_updates = payload.model_dump(exclude_unset=True)
+    updates = {k: raw_updates[k] for k in BanquetPackagePatch.model_fields if k in raw_updates}
     if not updates:
         raise HTTPException(status_code=400, detail="No supported fields were provided.")
     if "included_services" in updates:
         updates["included_services"] = json.dumps(updates["included_services"])
     try:
         current_result = await db.execute(
-            text("SELECT hall_id FROM public.pns_banquet_packages WHERE id = :id"),
+            text("SELECT hall_id FROM public.pns_banquet_packages WHERE id = :id FOR UPDATE"),
             {"id": package_id},
         )
         current = current_result.mappings().first()
@@ -1011,26 +1119,27 @@ async def patch_banquet_package(
         if "hall_id" in updates and updates["hall_id"] != current["hall_id"]:
             await _ensure_exists(db, "public.pns_banquet_halls", updates["hall_id"], "Banquet hall")
             assigned_rates = await db.execute(
-                text("SELECT EXISTS (SELECT 1 FROM public.pns_banquet_rate_plans WHERE package_id = :id)"),
+                text("""
+                    SELECT EXISTS (
+                      SELECT 1 FROM public.pns_banquet_rate_plans WHERE package_id = :id
+                    ) OR EXISTS (
+                      SELECT 1 FROM public.pns_banquet_reservations WHERE package_id = :id
+                    )
+                """),
                 {"id": package_id},
             )
             if assigned_rates.scalar_one():
                 raise HTTPException(
                     status_code=409,
-                    detail="A package linked to rate plans cannot be reassigned to another hall.",
+                    detail="A package linked to rate plans or reservations cannot be reassigned to another hall.",
                 )
-    except HTTPException:
-        raise
-    except Exception as error:
-        await db.rollback()
-        raise _database_error(error) from error
-    updates["id"] = package_id
-    updates["updated_at"] = datetime.now(timezone.utc)
-    assignments = ", ".join(
-        f"{key} = CAST(:{key} AS jsonb)" if key == "included_services" else f"{key} = :{key}"
-        for key in updates if key not in {"id", "updated_at"}
-    )
-    try:
+        assignments = ", ".join(
+            f"{key} = CAST(:{key} AS jsonb)" if key == "included_services" else f"{key} = :{key}"
+            for key in BanquetPackagePatch.model_fields
+            if key in updates
+        )
+        updates["id"] = package_id
+        updates["updated_at"] = datetime.now(timezone.utc)
         result = await db.execute(
             text(f"""
                 UPDATE public.pns_banquet_packages
@@ -1041,12 +1150,12 @@ async def patch_banquet_package(
         )
         row = result.mappings().first()
         if row is None:
-            await db.rollback()
             raise HTTPException(status_code=404, detail="Banquet package not found.")
         await _audit(db, actor, request, "hotel.banquet_package.update", "banquet_package", package_id)
         await db.commit()
         return {"success": True, "requestId": _request_id(request), "item": dict(row)}
     except HTTPException:
+        await db.rollback()
         raise
     except IntegrityError as error:
         await db.rollback()

@@ -41,6 +41,8 @@ ADMIN_PERMISSIONS = (
     "groups.members.manage",
     "groups.permissions.manage",
     "audit.read",
+    "jobs.read",
+    "jobs.create",
 )
 
 

@@ -49,6 +49,7 @@ type Quote = {
 
 type ResponseBody = {
   detail?: string;
+  error?: { message?: string };
   quote?: Quote;
   available?: boolean;
   bookingReference?: string;
@@ -60,7 +61,10 @@ const fieldClass =
   "mt-1 w-full rounded-lg border border-white/25 bg-[#071b3a] px-3 py-2.5 text-sm text-white outline-none focus:border-[#cda95c] focus:ring-2 focus:ring-[#cda95c]/30";
 
 function toHotelDateTime(value: string) {
-  return `${value}:00+05:30`;
+  const trimmed = value.trim();
+  if (/[zZ]$|[+-]\d{2}:\d{2}$/u.test(trimmed)) return trimmed;
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/u.test(trimmed)) return `${trimmed}+05:30`;
+  return `${trimmed}:00+05:30`;
 }
 
 function formatPrice(value: number | string, currency: string) {
@@ -69,6 +73,23 @@ function formatPrice(value: number | string, currency: string) {
     currency,
     maximumFractionDigits: 2,
   }).format(Number(value));
+}
+
+export function formatBanquetRateLabel(plan: PublicBanquetHall["rate_plans"][number]): string {
+  const base = Number(plan.basePrice);
+  const perPerson = Number(plan.perPersonPrice);
+  if (plan.pricingModel === "per_person" && perPerson > 0) {
+    return base > 0
+      ? `${formatPrice(base, "INR")} + ${formatPrice(perPerson, "INR")} / guest`
+      : `${formatPrice(perPerson, "INR")} / guest`;
+  }
+  if (plan.pricingModel === "hourly" && base > 0) {
+    return `${formatPrice(base, "INR")} / hour`;
+  }
+  if (perPerson > 0 && base <= 0) {
+    return `${formatPrice(perPerson, "INR")} / guest`;
+  }
+  return formatPrice(base, "INR");
 }
 
 export function BanquetEnquiryPanel({
@@ -83,12 +104,13 @@ export function BanquetEnquiryPanel({
   initialHallId?: string | undefined;
 }) {
   const dialogRef = useDialogAccessibility(open, onClose);
-  const defaultHall = halls.find((hall) => hall.id === initialHallId)?.id ?? halls[0]?.id ?? "";
+  const defaultHallObj = halls.find((hall) => hall.id === initialHallId) ?? halls[0];
+  const defaultHall = defaultHallObj?.id ?? "";
   const [hallId, setHallId] = useState(defaultHall);
   const [ratePlanId, setRatePlanId] = useState("");
   const [startAt, setStartAt] = useState("");
   const [endAt, setEndAt] = useState("");
-  const [guests, setGuests] = useState(1);
+  const [guests, setGuests] = useState(Math.max(1, defaultHallObj?.min_guests ?? 1));
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
@@ -106,16 +128,24 @@ export function BanquetEnquiryPanel({
   const activeRatePlan = ratePlans.find((plan) => plan.id === ratePlanId) ?? ratePlans[0];
   const availablePackages = hall?.packages ?? [];
 
-  const invalidateCalculatedState = () => {
+  const eventChanged = () => {
     idempotencyKey.current = null;
     setQuote(null);
     setBookingReference(null);
     setError(null);
   };
 
+  const contactChanged = () => {
+    idempotencyKey.current = null;
+    setBookingReference(null);
+    setError(null);
+  };
+
   async function readResponse(response: Response) {
     const body = (await response.json().catch(() => ({}))) as ResponseBody;
-    if (!response.ok) throw new Error(body.detail ?? `Request failed (${response.status}).`);
+    if (!response.ok) {
+      throw new Error(body.detail ?? body.error?.message ?? `Request failed (${response.status}).`);
+    }
     return body;
   }
 
@@ -184,6 +214,17 @@ export function BanquetEnquiryPanel({
 
   async function submitEnquiry() {
     if (!hall || !activeRatePlan || !quote) return;
+    const trimmedName = fullName.trim();
+    const trimmedPhone = phone.trim();
+    const trimmedEmail = email.trim();
+    if (trimmedName.length < 2) {
+      setError("Please enter your full name (at least 2 characters).");
+      return;
+    }
+    if (trimmedPhone.length < 5) {
+      setError("Please enter a valid phone number.");
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
@@ -196,9 +237,9 @@ export function BanquetEnquiryPanel({
             "Idempotency-Key": idempotencyKey.current,
           },
           body: JSON.stringify({
-            full_name: fullName,
-            email: email || null,
-            phone,
+            full_name: trimmedName,
+            email: trimmedEmail || null,
+            phone: trimmedPhone,
             hall_id: hall.id,
             rate_plan_id: activeRatePlan.id,
             package_id: activeRatePlan.packageId || null,
@@ -209,7 +250,7 @@ export function BanquetEnquiryPanel({
               .split(",")
               .map((service) => service.trim())
               .filter(Boolean),
-            notes,
+            notes: notes.trim(),
           }),
         }),
       );
@@ -225,6 +266,7 @@ export function BanquetEnquiryPanel({
 
   return (
     <div
+      data-lenis-prevent
       className={`fixed inset-0 z-[90] transition-opacity duration-300 ${
         open ? "opacity-100" : "pointer-events-none opacity-0"
       }`}
@@ -286,9 +328,19 @@ export function BanquetEnquiryPanel({
                   required
                   value={activeHallId}
                   onChange={(event) => {
-                    invalidateCalculatedState();
-                    setHallId(event.target.value);
+                    eventChanged();
+                    const nextId = event.target.value;
+                    setHallId(nextId);
                     setRatePlanId("");
+                    const nextHall = halls.find((item) => item.id === nextId);
+                    if (nextHall) {
+                      setGuests((current) =>
+                        Math.min(
+                          nextHall.max_guests,
+                          Math.max(nextHall.min_guests, current),
+                        ),
+                      );
+                    }
                   }}
                   className={fieldClass}
                 >
@@ -305,14 +357,14 @@ export function BanquetEnquiryPanel({
                   required
                   value={activeRatePlan?.id ?? ""}
                   onChange={(event) => {
-                    invalidateCalculatedState();
+                    eventChanged();
                     setRatePlanId(event.target.value);
                   }}
                   className={fieldClass}
                 >
                   {ratePlans.map((plan) => (
                     <option key={plan.id} value={plan.id}>
-                      {plan.name} · {formatPrice(plan.basePrice, "INR")}
+                      {plan.name} · {formatBanquetRateLabel(plan)}
                     </option>
                   ))}
                 </select>
@@ -332,7 +384,7 @@ export function BanquetEnquiryPanel({
                   max={hall?.max_guests ?? 10000}
                   value={guests}
                   onChange={(event) => {
-                    invalidateCalculatedState();
+                    eventChanged();
                     setGuests(Number(event.target.value));
                   }}
                   className={fieldClass}
@@ -345,7 +397,7 @@ export function BanquetEnquiryPanel({
                   type="datetime-local"
                   value={startAt}
                   onChange={(event) => {
-                    invalidateCalculatedState();
+                    eventChanged();
                     setStartAt(event.target.value);
                   }}
                   className={fieldClass}
@@ -359,7 +411,7 @@ export function BanquetEnquiryPanel({
                   min={startAt || undefined}
                   value={endAt}
                   onChange={(event) => {
-                    invalidateCalculatedState();
+                    eventChanged();
                     setEndAt(event.target.value);
                   }}
                   className={fieldClass}
@@ -373,7 +425,7 @@ export function BanquetEnquiryPanel({
                   maxLength={160}
                   value={fullName}
                   onChange={(event) => {
-                    invalidateCalculatedState();
+                    contactChanged();
                     setFullName(event.target.value);
                   }}
                   className={fieldClass}
@@ -388,7 +440,7 @@ export function BanquetEnquiryPanel({
                   maxLength={40}
                   value={phone}
                   onChange={(event) => {
-                    invalidateCalculatedState();
+                    contactChanged();
                     setPhone(event.target.value);
                   }}
                   className={fieldClass}
@@ -401,7 +453,7 @@ export function BanquetEnquiryPanel({
                   maxLength={254}
                   value={email}
                   onChange={(event) => {
-                    invalidateCalculatedState();
+                    contactChanged();
                     setEmail(event.target.value);
                   }}
                   className={fieldClass}
@@ -413,7 +465,7 @@ export function BanquetEnquiryPanel({
                   maxLength={1000}
                   value={services}
                   onChange={(event) => {
-                    invalidateCalculatedState();
+                    contactChanged();
                     setServices(event.target.value);
                   }}
                   className={fieldClass}
@@ -426,7 +478,7 @@ export function BanquetEnquiryPanel({
                   maxLength={2000}
                   value={notes}
                   onChange={(event) => {
-                    invalidateCalculatedState();
+                    contactChanged();
                     setNotes(event.target.value);
                   }}
                   className={fieldClass}

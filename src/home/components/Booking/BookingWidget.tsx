@@ -39,6 +39,21 @@ const initialBookingDetails: BookingDetails = {
 
 const maxOccupancyCount = 10;
 
+function formatLocalIsoDate(date: Date): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function addDaysToIsoDate(isoDate: string, days: number): string {
+  const parts = isoDate.split("-").map(Number);
+  if (parts.length !== 3 || parts.some((part) => !Number.isFinite(part))) return "";
+  const [year, month, day] = parts;
+  const date = new Date(year!, month! - 1, day! + days);
+  return formatLocalIsoDate(date);
+}
+
 export function BookingWidget({
   onBook,
   showHeading = false,
@@ -53,17 +68,26 @@ export function BookingWidget({
   const [occupancyOpen, setOccupancyOpen] = useState(false);
   const [roomTypeOpen, setRoomTypeOpen] = useState(false);
   const [roomTypeError, setRoomTypeError] = useState(false);
+  const [dateError, setDateError] = useState<string | null>(null);
+
+  const todayIso = formatLocalIsoDate(new Date());
+  const minCheckOutIso = details.checkIn
+    ? addDaysToIsoDate(details.checkIn, 1)
+    : addDaysToIsoDate(todayIso, 1);
 
   useEffect(() => {
     const controller = new AbortController();
-    void apiFetch("/hotel/public/rooms", { signal: controller.signal })
+    void apiFetch("/hotel/public/rooms", { signal: controller.signal, silent: true })
       .then(async (response) => {
         const payload = (await response.json().catch(() => ({}))) as {
           detail?: string;
+          error?: { message?: string };
           rooms?: PublicRoomType[];
         };
         if (!response.ok) {
-          throw new Error(payload.detail ?? "Room types could not be loaded.");
+          throw new Error(
+            payload.detail ?? payload.error?.message ?? "Room types could not be loaded.",
+          );
         }
         setRooms(payload.rooms ?? []);
       })
@@ -115,6 +139,15 @@ export function BookingWidget({
           setRoomTypeOpen(true);
           return;
         }
+        if (details.checkIn && details.checkIn < todayIso) {
+          setDateError("Check-in date cannot be in the past.");
+          return;
+        }
+        if (details.checkIn && details.checkOut && details.checkOut <= details.checkIn) {
+          setDateError("Check-out must be at least one night after check-in.");
+          return;
+        }
+        setDateError(null);
         onBook(details);
       }}
       aria-label={showHeading ? "Book your stay" : undefined}
@@ -206,15 +239,18 @@ export function BookingWidget({
                 required
                 aria-label="Check-in date"
                 type="date"
-                max={details.checkOut || undefined}
+                min={todayIso}
                 value={details.checkIn}
                 onChange={(event) => {
                   const checkIn = event.target.value;
+                  setDateError(null);
                   setDetails((current) => ({
                     ...current,
                     checkIn,
                     checkOut:
-                      current.checkOut && current.checkOut < checkIn ? "" : current.checkOut,
+                      current.checkOut && current.checkOut <= checkIn
+                        ? addDaysToIsoDate(checkIn, 1)
+                        : current.checkOut,
                   }));
                 }}
                 className="w-full min-w-0 border-0 bg-transparent p-0 text-xs text-navy outline-none focus:ring-0 sm:text-sm"
@@ -229,13 +265,21 @@ export function BookingWidget({
                 required
                 aria-label="Check-out date"
                 type="date"
-                min={details.checkIn || undefined}
+                min={minCheckOutIso}
                 value={details.checkOut}
-                onChange={(event) => updateDetails("checkOut", event.target.value)}
+                onChange={(event) => {
+                  setDateError(null);
+                  updateDetails("checkOut", event.target.value);
+                }}
                 className="w-full min-w-0 border-0 bg-transparent p-0 text-xs text-navy outline-none focus:ring-0 sm:text-sm"
               />
             </label>
           </div>
+          {dateError ? (
+            <p role="alert" className="mt-1 text-xs text-red-700">
+              {dateError}
+            </p>
+          ) : null}
         </div>
       </fieldset>
 

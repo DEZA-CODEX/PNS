@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import ipaddress
 import logging
 import re
 import uuid
@@ -27,8 +28,10 @@ from app.services.image_storage import (
     upload_object,
 )
 from app.repositories.image_repository import (
-    disable_bundled_image,
+    _image as format_managed_image,
     delete_managed_image_record,
+    disable_bundled_image,
+    disable_managed_image,
     get_managed_image,
     get_managed_image_content,
     list_about_managed_images,
@@ -42,11 +45,49 @@ from app.repositories.image_repository import (
 ROOM_CATEGORIES = {"vajra", "garuda", "arohana", "madhurya", "maayukha"}
 DINING_CATEGORIES = {"vrindavan", "cloud9", "clinq"}
 SUPPORTED_FORMATS = {"JPEG", "PNG", "WEBP", "GIF", "TIFF", "BMP", "AVIF"}
+_LEGACY_ID_RE = re.compile(r"^[a-z0-9_-]{1,32}:[A-Za-z0-9._/ -]{1,180}$")
+_MAX_EXTERNAL_URL_LENGTH = 2048
+_BLOCKED_HOSTNAMES = frozenset({"localhost", "localhost.localdomain", "metadata.google.internal"})
 logger = logging.getLogger("pns.image_service")
 
 
+def is_safe_public_image_url(image_url: str, *, allow_http: bool = False) -> bool:
+    if not image_url or len(image_url) > _MAX_EXTERNAL_URL_LENGTH:
+        return False
+    if any(character.isspace() or ord(character) < 32 for character in image_url):
+        return False
+    try:
+        parsed = urlsplit(image_url)
+        _ = parsed.port
+    except ValueError:
+        return False
+    allowed_schemes = {"https", "http"} if allow_http else {"https"}
+    hostname = (parsed.hostname or "").strip().rstrip(".").lower()
+    if (
+        parsed.scheme.lower() not in allowed_schemes
+        or not hostname
+        or parsed.username
+        or parsed.password
+        or hostname in _BLOCKED_HOSTNAMES
+        or hostname.endswith((".local", ".internal", ".localhost"))
+    ):
+        return False
+    try:
+        ip = ipaddress.ip_address(hostname)
+    except ValueError:
+        return "." in hostname
+    return ip.is_global
+
+
 def validate_collection_category(collection: str, category: str) -> None:
-    allowed = ROOM_CATEGORIES if collection == "room" else DINING_CATEGORIES
+    if collection == "room":
+        allowed = ROOM_CATEGORIES
+    elif collection == "dining":
+        allowed = DINING_CATEGORIES
+    else:
+        raise ImageManagementError(
+            "invalid_collection", "The selected image collection is invalid.", 400
+        )
     if category not in allowed:
         raise ImageManagementError(
             "invalid_category", "The selected image category is invalid.", 400
@@ -56,7 +97,18 @@ def validate_collection_category(collection: str, category: str) -> None:
 def _normalized_filename(value: str) -> str:
     base = Path(value).stem
     cleaned = re.sub(r"-{2,}", "-", re.sub(r"[^a-zA-Z0-9._-]+", "-", base)).strip("-")
-    return cleaned or "image"
+    return (cleaned[:80].strip("-") if cleaned else "") or "image"
+
+
+def _webp_has_metadata(image: Image.Image) -> bool:
+    info = image.info or {}
+    if any(key in info for key in ("exif", "xmp", "XML:com.adobe.xmp")):
+        return True
+    try:
+        exif = image.getexif()
+        return bool(exif and len(exif) > 0)
+    except Exception:
+        return True
 
 
 def _process_image(data: bytes, filename: str) -> tuple[bytes, str, bool]:
@@ -81,20 +133,32 @@ def _process_image(data: bytes, filename: str) -> tuple[bytes, str, bool]:
                     400,
                 )
             width, height = image.size
-            if width * height > settings.max_image_pixels:
+            if width <= 0 or height <= 0 or width * height > settings.max_image_pixels:
                 raise ImageManagementError(
                     "image_too_large",
                     "The uploaded image exceeds the allowed pixel dimensions.",
                     400,
                 )
-            processed = ImageOps.exif_transpose(image.copy())
-            output = io.BytesIO()
             converted = image_format != "WEBP"
-            if converted:
-                if processed.mode not in {"RGB", "RGBA"}:
-                    processed = processed.convert("RGBA" if "A" in processed.getbands() else "RGB")
-                processed.save(output, format="WEBP", quality=82, method=6)
-                processed_data = output.getvalue()
+            needs_reencode = converted or _webp_has_metadata(image)
+            if needs_reencode:
+                copied = image.copy()
+                try:
+                    processed = ImageOps.exif_transpose(copied)
+                finally:
+                    copied.close()
+                try:
+                    if processed.mode not in {"RGB", "RGBA"}:
+                        converted_mode = processed.convert(
+                            "RGBA" if "A" in processed.getbands() else "RGB"
+                        )
+                        processed.close()
+                        processed = converted_mode
+                    output = io.BytesIO()
+                    processed.save(output, format="WEBP", quality=82, method=6)
+                    processed_data = output.getvalue()
+                finally:
+                    processed.close()
             else:
                 processed_data = data
             with Image.open(io.BytesIO(processed_data)) as generated:
@@ -117,6 +181,12 @@ def _process_image(data: bytes, filename: str) -> tuple[bytes, str, bool]:
             )
     except ImageManagementError:
         raise
+    except (Image.DecompressionBombError, Image.DecompressionBombWarning) as error:
+        raise ImageManagementError(
+            "image_too_large",
+            "The uploaded image exceeds the allowed pixel dimensions.",
+            400,
+        ) from error
     except (UnidentifiedImageError, OSError, ValueError) as error:
         raise ImageManagementError(
             "invalid_image", "The uploaded image could not be processed.", 400
@@ -136,33 +206,65 @@ async def list_images(
     return images, hidden_ids
 
 
+async def _resolve_single_image_url(
+    image: dict, collection: str, category: str, semaphore: asyncio.Semaphore
+) -> None:
+    try:
+        path = managed_object_path(collection, category, str(image["path"]))
+        async with semaphore:
+            image["url"] = await resolve_object_url(path)
+    except ImageManagementError:
+        logger.warning(
+            "Failed to resolve storage image URL (collection=%s, category=%s, image_id=%s).",
+            collection,
+            category,
+            image.get("id", "unknown"),
+        )
+        image["url"] = ""
+
+
 async def _resolve_storage_image_urls(
     images: list[dict], collection: str, category: str
 ) -> None:
-    for image in images:
-        if (
-            image.get("sourceType") != "upload"
-            or not image.get("path")
-            or image.get("url")
-        ):
-            continue
-        path = managed_object_path(collection, category, str(image["path"]))
-        image["url"] = await resolve_object_url(path)
+    pending = [
+        image
+        for image in images
+        if image.get("sourceType") == "upload"
+        and image.get("path")
+        and not image.get("url")
+    ]
+    if not pending:
+        return
+    semaphore = asyncio.Semaphore(8)
+    await asyncio.gather(
+        *(
+            _resolve_single_image_url(image, collection, category, semaphore)
+            for image in pending
+        )
+    )
 
 
 async def list_homepage_images(db: AsyncSession) -> dict:
     result = await list_homepage_managed_images(db)
-    for collection, categories in result["images"].items():
-        for category, images in categories.items():
-            await _resolve_storage_image_urls(images, collection, category)
+    tasks = [
+        _resolve_storage_image_urls(images, collection, category)
+        for collection, categories in result["images"].items()
+        for category, images in categories.items()
+    ]
+    if tasks:
+        await asyncio.gather(*tasks)
     return result
 
 
 async def list_about_images(db: AsyncSession) -> dict:
     result = await list_about_managed_images(db)
-    for collection, categories in result["images"].items():
-        for category, images in categories.items():
-            await _resolve_storage_image_urls(images, collection, category)
+    tasks = [
+        _resolve_storage_image_urls(images, collection, category)
+        for collection, categories in result["images"].items()
+        for category, images in categories.items()
+    ]
+    if tasks:
+        await asyncio.gather(*tasks)
     return result
 
 
@@ -170,8 +272,12 @@ async def list_section_images(
     db: AsyncSession, collection: str, categories: tuple[str, ...]
 ) -> dict:
     result = await list_collection_managed_images(db, collection, categories)
-    for category, images in result["images"].items():
-        await _resolve_storage_image_urls(images, collection, category)
+    tasks = [
+        _resolve_storage_image_urls(images, collection, category)
+        for category, images in result["images"].items()
+    ]
+    if tasks:
+        await asyncio.gather(*tasks)
     return result
 
 
@@ -183,19 +289,12 @@ async def add_external_image(
     created_by: str,
 ) -> dict:
     validate_collection_category(collection, category)
-    try:
-        parsed = urlsplit(image_url)
-        _ = parsed.port
-    except ValueError as error:
-        raise ImageManagementError("invalid_url", "Enter a valid HTTP or HTTPS image URL.", 400) from error
-    if (
-        parsed.scheme not in {"http", "https"}
-        or not parsed.hostname
-        or parsed.username
-        or parsed.password
-        or any(character.isspace() for character in image_url)
-    ):
-        raise ImageManagementError("invalid_url", "Enter a valid HTTP or HTTPS image URL.", 400)
+    if not is_safe_public_image_url(image_url, allow_http=False):
+        raise ImageManagementError(
+            "invalid_url",
+            "Enter a valid public HTTPS image URL without embedded credentials.",
+            400,
+        )
     return await save_managed_image(
         db,
         collection=collection,
@@ -287,6 +386,13 @@ async def delete_managed_image(
     validate_collection_category(collection, category)
     row = await get_managed_image(db, collection, category, image_id)
     if row is not None:
+        if row.get("source_type") == "bundled":
+            disabled = await disable_managed_image(db, image_id, collection, category)
+            if disabled is None:
+                raise ImageManagementError(
+                    "not_found", "The image was not found in this category.", 404
+                )
+            return None
         is_storage_image = (
             row.get("source_type") == "upload"
             and not row.get("has_database_content")
@@ -341,7 +447,11 @@ async def delete_managed_image(
             bool(storage_path),
         )
         return {"record_id": image_id, "storage_path": storage_path, "backup": backup}
-    if not image_id.startswith(f"{category}:"):
+    if (
+        not image_id.startswith(f"{category}:")
+        or not _LEGACY_ID_RE.fullmatch(image_id)
+        or ".." in image_id
+    ):
         raise ImageManagementError("not_found", "The image was not found in this category.", 404)
     await disable_bundled_image(db, image_id, collection, category)
     return None
@@ -350,4 +460,9 @@ async def delete_managed_image(
 async def patch_image(
     db: AsyncSession, collection: str, image_id: str, patch: dict
 ) -> dict | None:
-    return await update_managed_image(db, collection, image_id, patch)
+    updated = await update_managed_image(db, collection, image_id, patch)
+    if updated is None:
+        return None
+    normalized = format_managed_image(updated)
+    normalized["category_id"] = updated.get("category_id")
+    return normalized

@@ -34,6 +34,16 @@ export function useDiningImageLibrary(apiEndpoint = "/images/dining") {
         .listImages(apiEndpoint)
         .then((loaded) => {
           if (!mounted) return;
+          const loadFailed =
+            loaded.images.length === 0 &&
+            loaded.warnings.some((warning) => warning.includes("could not be loaded"));
+          if (loadFailed) {
+            setResult((current) =>
+              current.images.length > 0 ? { ...current, warnings: loaded.warnings } : loaded,
+            );
+            setError(loaded.warnings[0] ?? "Dining images could not be loaded.");
+            return;
+          }
           const signature = JSON.stringify([loaded.images, loaded.warnings, loaded.displayCounts]);
           if (signature !== lastSignature) {
             lastSignature = signature;
@@ -49,32 +59,28 @@ export function useDiningImageLibrary(apiEndpoint = "/images/dining") {
           }
         });
     };
+    const refreshAndLoad = () => {
+      void (
+        apiEndpoint === "/images/homepage"
+          ? refreshHomepageImages()
+          : refreshSectionImages("dining")
+      ).then(
+        () => load(),
+        () => undefined,
+      );
+    };
     load();
     const intervalId = window.setInterval(() => {
-      if (document.visibilityState === "visible") load();
+      if (document.visibilityState === "visible") refreshAndLoad();
     }, 60_000);
     const unsubscribe = diningImageRepository.subscribe(load);
     const onManagedImagesChanged = (event: Event) => {
       const collection = (event as CustomEvent<{ collection?: string }>).detail?.collection;
       if (!collection || collection === "dining") {
-        void (
-          apiEndpoint === "/images/homepage"
-            ? refreshHomepageImages()
-            : refreshSectionImages("dining")
-        )
-          .catch(() => undefined)
-          .then(() => load());
+        refreshAndLoad();
       }
     };
-    const onFocus = () => {
-      void (
-        apiEndpoint === "/images/homepage"
-          ? refreshHomepageImages()
-          : refreshSectionImages("dining")
-      )
-        .catch(() => undefined)
-        .then(() => load());
-    };
+    const onFocus = () => refreshAndLoad();
     window.addEventListener("pns-managed-images-changed", onManagedImagesChanged);
     window.addEventListener("focus", onFocus);
     return () => {

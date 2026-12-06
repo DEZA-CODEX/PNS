@@ -1,25 +1,34 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
-from datetime import datetime, timedelta, timezone
-from typing import Annotated, Any
+from datetime import datetime, time, timedelta, timezone
+from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, UploadFile
 from sqlalchemy import text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.database import get_db_session
-from app.core.dependencies import AdminContext, require_permission
-from app.core.exceptions import APIError
-from app.repositories.admin_repository import write_audit_event
+from app.core.config import get_settings
+from app.core.database import _is_connectivity_error, get_db_session
+from app.core.dependencies import AdminContext, optional_admin_context, require_permission
+from app.core.exceptions import APIError, ServiceUnavailableError
+from app.core.rate_limit import (
+    extract_client_ip,
+    public_booking_rate_limiter,
+    public_quote_rate_limiter,
+)
+from app.repositories.admin_repository import escape_ilike, write_audit_event
+from app.services.image_service import process_image_upload
+from app.services.image_storage import delete_object, get_object, resolve_object_url, upload_object
 from hotel_management.backend.schemas.hotel import (
+    BanquetBlockPayload,
+    BanquetEnquiryPayload,
     BanquetHallPatch,
     BanquetHallPayload,
-    BanquetEnquiryPayload,
-    BanquetBlockPayload,
     HotelImagePatch,
     HotelImageURLPayload,
     PhysicalRoomPatch,
@@ -34,15 +43,189 @@ from hotel_management.backend.schemas.hotel import (
 from hotel_management.backend.services.hotel_pricing import (
     calculate_banquet_quote,
     calculate_room_quote,
+    get_hotel_timezone,
+    to_hotel_local,
 )
-from app.services.image_storage import resolve_object_url
-from app.services.image_storage import delete_object, get_object, upload_object
-from app.services.image_service import process_image_upload
-from app.core.config import get_settings
 
 router = APIRouter(prefix="/hotel", tags=["hotel"])
 Database = Annotated[AsyncSession, Depends(get_db_session)]
 logger = logging.getLogger("pns.api.hotel")
+
+RoomReservationStatusFilter = Literal[
+    "held", "pending_payment", "confirmed", "checked_in", "checked_out", "completed", "cancelled", "expired"
+]
+BanquetReservationStatusFilter = Literal[
+    "held", "pending_payment", "confirmed", "completed", "cancelled", "expired"
+]
+
+
+def _serialize_range(value: Any) -> dict[str, Any] | None:
+    if value is None:
+        return None
+    lower = getattr(value, "lower", None)
+    upper = getattr(value, "upper", None)
+    if lower is not None or upper is not None:
+        return {
+            "start": lower.isoformat() if hasattr(lower, "isoformat") else lower,
+            "end": upper.isoformat() if hasattr(upper, "isoformat") else upper,
+        }
+    return value
+
+
+def _serialize_row(row: Any) -> dict[str, Any]:
+    data = dict(row)
+    for key in ("reserved_during", "blocked_during", "blocked_range"):
+        if key in data:
+            data[key] = _serialize_range(data[key])
+    return data
+
+
+async def _require_any_permission(
+    request: Request,
+    db: AsyncSession,
+    permissions: tuple[str, ...],
+) -> AdminContext:
+    context = await optional_admin_context(request, db)
+    if context is None:
+        raise HTTPException(status_code=401, detail="Authentication is required.")
+    if not any(perm in context.permissions for perm in permissions):
+        try:
+            await write_audit_event(
+                db,
+                context.user["id"],
+                f"authorization.denied.{permissions[0]}",
+                None,
+                None,
+                "denied",
+                context.request_id,
+            )
+            await db.commit()
+        except Exception:
+            try:
+                await db.rollback()
+            except Exception:
+                pass
+        raise HTTPException(
+            status_code=403,
+            detail="You do not have permission to perform this action.",
+        )
+    return context
+
+
+def _resolve_idempotency_key(raw_key: str | None) -> str:
+    if raw_key is None:
+        return str(uuid4())
+    key = raw_key.strip()
+    if len(key) < 16 or len(key) > 128 or any(ch.isspace() for ch in key):
+        raise HTTPException(
+            status_code=400,
+            detail="Idempotency-Key must be 16 to 128 non-whitespace characters.",
+        )
+    return key
+
+
+async def _enforce_rate_limit(request: Request, limiter: Any, message: str) -> None:
+    client_ip = extract_client_ip(request)
+    if not await limiter.allow(client_ip):
+        raise HTTPException(status_code=429, detail=message)
+
+
+async def _expire_holds_for_type(db: AsyncSession, booking_type: str) -> None:
+    reservation_table = (
+        "public.pns_room_reservations"
+        if booking_type == "room"
+        else "public.pns_banquet_reservations"
+    )
+    if booking_type == "room":
+        join_predicate = (
+            "EXISTS (SELECT 1 FROM public.pns_room_reservations rr "
+            "JOIN public.pns_booking_rooms br ON br.id = rr.booking_room_id "
+            "WHERE br.booking_id = b.id AND rr.status = 'held' AND rr.hold_expires_at <= now())"
+        )
+        still_held_predicate = (
+            "EXISTS (SELECT 1 FROM public.pns_room_reservations rr "
+            "JOIN public.pns_booking_rooms br ON br.id = rr.booking_room_id "
+            "WHERE br.booking_id = b.id AND rr.status = 'held')"
+        )
+    else:
+        join_predicate = (
+            "EXISTS (SELECT 1 FROM public.pns_banquet_reservations br "
+            "WHERE br.booking_id = b.id AND br.status = 'held' AND br.hold_expires_at <= now())"
+        )
+        still_held_predicate = (
+            "EXISTS (SELECT 1 FROM public.pns_banquet_reservations br "
+            "WHERE br.booking_id = b.id AND br.status = 'held')"
+        )
+    locked = await db.execute(
+        text(f"""
+            SELECT b.id
+            FROM public.pns_bookings b
+            WHERE b.booking_type = :booking_type
+              AND b.status = 'held'
+              AND (
+                {join_predicate}
+                OR EXISTS (
+                  SELECT 1 FROM public.pns_booking_holds h
+                  WHERE h.booking_id = b.id AND h.status = 'active' AND h.expires_at <= now()
+                )
+              )
+            ORDER BY b.id
+            LIMIT 100
+            FOR UPDATE SKIP LOCKED
+        """),
+        {"booking_type": booking_type},
+    )
+    ids = [row[0] for row in locked.fetchall()]
+    if not ids:
+        return
+    if booking_type == "room":
+        await db.execute(
+            text("""
+                UPDATE public.pns_room_reservations rr
+                SET status = 'expired', updated_at = now()
+                FROM public.pns_booking_rooms br
+                WHERE rr.booking_room_id = br.id
+                  AND br.booking_id = ANY(:ids)
+                  AND rr.status = 'held'
+                  AND rr.hold_expires_at <= now()
+            """),
+            {"ids": ids},
+        )
+    else:
+        await db.execute(
+            text(f"""
+                UPDATE {reservation_table}
+                SET status = 'expired', updated_at = now()
+                WHERE booking_id = ANY(:ids)
+                  AND status = 'held'
+                  AND hold_expires_at <= now()
+            """),
+            {"ids": ids},
+        )
+    await db.execute(
+        text("""
+            UPDATE public.pns_booking_holds
+            SET status = 'expired', updated_at = now()
+            WHERE booking_id = ANY(:ids)
+              AND status = 'active'
+              AND expires_at <= now()
+        """),
+        {"ids": ids},
+    )
+    await db.execute(
+        text(f"""
+            UPDATE public.pns_bookings b
+            SET status = 'expired', updated_at = now()
+            WHERE b.id = ANY(:ids)
+              AND b.status = 'held'
+              AND NOT EXISTS (
+                SELECT 1 FROM public.pns_booking_holds h
+                WHERE h.booking_id = b.id AND h.status = 'active'
+              )
+              AND NOT {still_held_predicate}
+        """),
+        {"ids": ids},
+    )
 
 
 def _request_id(request: Request) -> str:
@@ -80,21 +263,42 @@ async def _idempotent_booking_replay(
         "status": existing["status"],
         "total": existing["total"],
         "currency": existing["currency"],
+        "quote": snapshot.get("quote") if isinstance(snapshot, dict) else None,
         "idempotentReplay": True,
     }
 
 
 def _migration_required(error: Exception) -> HTTPException:
+    if isinstance(error, ServiceUnavailableError):
+        return HTTPException(status_code=503, detail=str(error))
     if isinstance(error, APIError):
         return HTTPException(status_code=error.status_code, detail=str(error))
-    if "undefinedtable" in str(error).lower() or "does not exist" in str(error).lower():
-        logger.warning("Hotel database migration is missing: %s", type(error).__name__)
-        return HTTPException(
-            status_code=503,
-            detail="Hotel database migrations are not installed. No mock data is available.",
-        )
+    if isinstance(error, SQLAlchemyError):
+        if _is_connectivity_error(error):
+            return HTTPException(
+                status_code=503,
+                detail="The database is temporarily unavailable. Please try again later.",
+            )
+        orig = getattr(error, "orig", None)
+        sqlstate = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
+        if sqlstate == "42P01":
+            logger.warning("Hotel database migration is missing (SQLSTATE 42P01).")
+            return HTTPException(
+                status_code=503,
+                detail="Hotel inventory service is temporarily unavailable.",
+            )
     logger.exception("Hotel database operation failed.")
     return HTTPException(status_code=500, detail="Hotel database operation failed.")
+
+
+async def _resolve_image_url_safe(storage_path: str | None, fallback: str | None) -> str | None:
+    if not storage_path:
+        return fallback
+    try:
+        return await resolve_object_url(storage_path)
+    except APIError:
+        logger.warning("Could not sign hotel image storage path %s.", storage_path)
+        return fallback
 
 
 async def _list_hotel_images(
@@ -105,9 +309,10 @@ async def _list_hotel_images(
     table: str,
     owner_column: str,
 ) -> dict[str, Any]:
+    bundled_col = "bundled_url," if table == "public.pns_room_images" else "NULL::text AS bundled_url,"
     result = await db.execute(
         text(f"""
-            SELECT id, source_type, storage_path, external_url, image_category,
+            SELECT id, source_type, storage_path, external_url, {bundled_col} image_category,
                    alt_text, display_order, is_primary, created_at, updated_at
             FROM {table}
             WHERE {owner_column} = :owner_id
@@ -116,14 +321,18 @@ async def _list_hotel_images(
         {"owner_id": owner_id},
     )
     images = [dict(row) for row in result.mappings().all()]
-    for image in images:
-        image["url"] = (
-            await resolve_object_url(image["storage_path"])
-            if image["storage_path"]
-            else image["external_url"]
-        )
-        image.pop("storage_path", None)
-        image.pop("external_url", None)
+    semaphore = asyncio.Semaphore(8)
+
+    async def populate(img: dict[str, Any]) -> None:
+        fallback = img.get("external_url") or img.get("bundled_url")
+        async with semaphore:
+            img["url"] = await _resolve_image_url_safe(img.get("storage_path"), fallback)
+        img.pop("storage_path", None)
+        img.pop("external_url", None)
+        img.pop("bundled_url", None)
+
+    if images:
+        await asyncio.gather(*(populate(image) for image in images))
     return {"success": True, "requestId": _request_id(request), "items": images}
 
 
@@ -148,22 +357,29 @@ async def _save_hotel_image(
     storage_path = None
     resolved_url = image_url
     try:
+        exists_check = await db.execute(
+            text(f"SELECT id FROM public.{owner_table} WHERE id = :id"),
+            {"id": owner_id},
+        )
+        if exists_check.first() is None:
+            raise HTTPException(status_code=404, detail="Hotel image owner not found.")
+        if data is not None:
+            processed_data, stored_name, _ = await asyncio.to_thread(
+                process_image_upload, data, filename
+            )
+            storage_path = (
+                f"uploads/hotel/{owner_table.removeprefix('pns_')}/{owner_id}/{stored_name}"
+            )
+            resolved_url = await upload_object(storage_path, processed_data)
+            image_url = None
+        if not image_url and not storage_path:
+            raise HTTPException(status_code=422, detail="Provide an image file or URL.")
         owner_result = await db.execute(
             text(f"SELECT id FROM public.{owner_table} WHERE id = :id FOR UPDATE"),
             {"id": owner_id},
         )
         if owner_result.first() is None:
             raise HTTPException(status_code=404, detail="Hotel image owner not found.")
-        if data is not None:
-            processed_data, stored_name, _ = process_image_upload(data, filename)
-            storage_path = (
-                f"uploads/hotel/{owner_table.removeprefix('pns_')}/{owner_id}/{stored_name}"
-            )
-            await upload_object(storage_path, processed_data)
-            resolved_url = await resolve_object_url(storage_path)
-            image_url = None
-        if not image_url and not storage_path:
-            raise HTTPException(status_code=422, detail="Provide an image file or URL.")
         if is_primary:
             await db.execute(
                 text(f"UPDATE public.{image_table} SET is_primary = false, updated_at = now() WHERE {owner_column} = :owner_id"),
@@ -203,8 +419,6 @@ async def _save_hotel_image(
         if storage_path:
             try:
                 await delete_object(storage_path)
-                if await get_object(storage_path) is not None:
-                    logger.error("Hotel image cleanup could not be verified (path=%s).", storage_path)
             except Exception:
                 logger.exception("Could not clean up hotel image storage after metadata failure.")
         if isinstance(error, HTTPException):
@@ -223,13 +437,15 @@ async def _patch_hotel_image(
     owner_column: str,
     action: str,
 ) -> dict[str, Any]:
-    updates = payload.model_dump(exclude_unset=True)
+    raw_updates = payload.model_dump(exclude_unset=True)
+    updates = {k: raw_updates[k] for k in HotelImagePatch.model_fields if k in raw_updates}
     if not updates:
         raise HTTPException(status_code=400, detail="No supported image fields were provided.")
     try:
+        extra_cols = ", room_id, bundled_url" if image_table == "pns_room_images" else ""
         current = await db.execute(
             text(
-                f"SELECT {owner_column}, storage_path, external_url "
+                f"SELECT {owner_column}, storage_path, external_url{extra_cols} "
                 f"FROM public.{image_table} WHERE id = :id FOR UPDATE"
             ),
             {"id": image_id},
@@ -237,30 +453,56 @@ async def _patch_hotel_image(
         owner = current.mappings().first()
         if owner is None:
             raise HTTPException(status_code=404, detail="Hotel image not found.")
-        if updates.get("is_primary") is True:
-            await db.execute(
-                text(f"UPDATE public.{image_table} SET is_primary = false, updated_at = now() WHERE {owner_column} = :owner_id"),
-                {"owner_id": owner[owner_column]},
+        effective_owner_col = owner_column
+        effective_owner_id = owner[owner_column]
+        if effective_owner_id is None and image_table == "pns_room_images" and owner.get("room_id") is not None:
+            effective_owner_col = "room_id"
+            effective_owner_id = owner["room_id"]
+        if updates.get("is_primary") is True and effective_owner_id is not None:
+            parent_table = (
+                "pns_rooms"
+                if effective_owner_col == "room_id"
+                else "pns_room_types"
+                if effective_owner_col == "room_type_id"
+                else "pns_banquet_halls"
             )
+            await db.execute(
+                text(f"SELECT id FROM public.{parent_table} WHERE id = :owner_id FOR UPDATE"),
+                {"owner_id": effective_owner_id},
+            )
+            await db.execute(
+                text(
+                    f"UPDATE public.{image_table} SET is_primary = false, updated_at = now() "
+                    f"WHERE {effective_owner_col} = :owner_id AND id <> :id"
+                ),
+                {"owner_id": effective_owner_id, "id": image_id},
+            )
+        assignments = ", ".join(
+            f"{key} = :{key}" for key in HotelImagePatch.model_fields if key in updates
+        )
         updates.update(id=image_id, updated_at=datetime.now(timezone.utc))
-        assignments = ", ".join(f"{key} = :{key}" for key in updates if key != "id")
         result = await db.execute(
-            text(f"UPDATE public.{image_table} SET {assignments} WHERE id = :id RETURNING *"),
+            text(
+                f"UPDATE public.{image_table} SET {assignments}, updated_at = :updated_at "
+                "WHERE id = :id RETURNING *"
+            ),
             updates,
         )
         item = dict(result.mappings().one())
-        image_url = (
-            await resolve_object_url(item["storage_path"])
-            if item["storage_path"]
-            else item["external_url"]
-        )
+        storage_path = item.pop("storage_path", None)
+        fallback_url = item.pop("external_url", None) or item.pop("bundled_url", None)
         await write_audit_event(db, actor.user["id"], action, "hotel_image", str(image_id), "success", _request_id(request))
         await db.commit()
-        item["url"] = image_url
+        item["url"] = await _resolve_image_url_safe(storage_path, fallback_url)
         return {"success": True, "requestId": _request_id(request), "item": item}
     except HTTPException:
         await db.rollback()
         raise
+    except IntegrityError as error:
+        await db.rollback()
+        raise HTTPException(
+            status_code=409, detail="This image update conflicts with another primary image."
+        ) from error
     except Exception as error:
         await db.rollback()
         raise _migration_required(error) from error
@@ -318,14 +560,16 @@ async def public_rooms(db: Database, request: Request) -> dict[str, Any]:
         result = await db.execute(text("""
             SELECT rt.id, rt.name, rt.slug, rt.description, rt.max_adults, rt.max_children,
                    rt.max_occupancy, rt.bed_configuration, rt.room_size_sqm, rt.display_order,
-                   COALESCE(
-                     jsonb_agg(DISTINCT jsonb_build_object(
+                   COALESCE((
+                     SELECT jsonb_agg(jsonb_build_object(
                        'id', i.id, 'url', COALESCE(i.external_url, i.bundled_url),
                        'storagePath', i.storage_path,
-                       'altText', i.alt_text, 'isPrimary', i.is_primary
-                     )) FILTER (WHERE i.id IS NOT NULL),
-                     '[]'::jsonb
-                   ) AS images,
+                       'altText', i.alt_text, 'isPrimary', i.is_primary,
+                       'displayOrder', i.display_order
+                     ) ORDER BY i.is_primary DESC, i.display_order ASC, i.created_at ASC)
+                     FROM public.pns_room_images i
+                     WHERE i.room_type_id = rt.id AND i.image_category = 'gallery'
+                   ), '[]'::jsonb) AS images,
                    COALESCE((
                      SELECT jsonb_agg(jsonb_build_object(
                        'id', a.id, 'name', a.name, 'description', a.description
@@ -360,18 +604,21 @@ async def public_rooms(db: Database, request: Request) -> dict[str, Any]:
                      WHERE rp.room_type_id = rt.id AND rp.is_active
                    ), '[]'::jsonb) AS rate_plans
             FROM public.pns_room_types rt
-            LEFT JOIN public.pns_room_images i
-              ON i.room_type_id = rt.id AND i.image_category = 'gallery'
             WHERE rt.is_active AND rt.is_public
-            GROUP BY rt.id
             ORDER BY rt.display_order, rt.name
         """))
         rooms = [dict(row) for row in result.mappings().all()]
-        for room in rooms:
-            for image in room["images"]:
-                if image.get("storagePath"):
-                    image["url"] = await resolve_object_url(image["storagePath"])
-                image.pop("storagePath", None)
+        semaphore = asyncio.Semaphore(8)
+
+        async def sign_img(image: dict[str, Any]) -> None:
+            path = image.pop("storagePath", None)
+            if path:
+                async with semaphore:
+                    image["url"] = await _resolve_image_url_safe(path, image.get("url"))
+
+        tasks = [sign_img(img) for room in rooms for img in room["images"]]
+        if tasks:
+            await asyncio.gather(*tasks)
         return {"success": True, "requestId": _request_id(request), "rooms": rooms}
     except Exception as error:
         raise _migration_required(error) from error
@@ -384,14 +631,16 @@ async def public_banquets(db: Database, request: Request) -> dict[str, Any]:
             SELECT h.id, h.name, h.slug, h.description, h.seating_capacity, h.min_guests,
                    h.max_guests, h.dimensions, h.floor, h.facilities, h.setup_buffer_minutes,
                    h.cleanup_buffer_minutes, h.display_order,
-                   COALESCE(
-                     jsonb_agg(DISTINCT jsonb_build_object(
+                   COALESCE((
+                     SELECT jsonb_agg(jsonb_build_object(
                        'id', i.id, 'url', i.external_url,
                        'storagePath', i.storage_path,
-                       'altText', i.alt_text, 'isPrimary', i.is_primary
-                     )) FILTER (WHERE i.id IS NOT NULL),
-                     '[]'::jsonb
-                   ) AS images,
+                       'altText', i.alt_text, 'isPrimary', i.is_primary,
+                       'displayOrder', i.display_order
+                     ) ORDER BY i.is_primary DESC, i.display_order ASC, i.created_at ASC)
+                     FROM public.pns_banquet_images i
+                     WHERE i.hall_id = h.id AND i.image_category = 'gallery'
+                   ), '[]'::jsonb) AS images,
                    COALESCE((
                      SELECT jsonb_agg(jsonb_build_object(
                        'name', s.name, 'value', hs.value, 'valueType', s.value_type,
@@ -423,18 +672,21 @@ async def public_banquets(db: Database, request: Request) -> dict[str, Any]:
                      WHERE rp.hall_id = h.id AND rp.is_active
                    ), '[]'::jsonb) AS rate_plans
             FROM public.pns_banquet_halls h
-            LEFT JOIN public.pns_banquet_images i
-              ON i.hall_id = h.id AND i.image_category = 'gallery'
             WHERE h.is_active AND h.is_public
-            GROUP BY h.id
             ORDER BY h.display_order, h.name
         """))
         halls = [dict(row) for row in result.mappings().all()]
-        for hall in halls:
-            for image in hall["images"]:
-                if image.get("storagePath"):
-                    image["url"] = await resolve_object_url(image["storagePath"])
-                image.pop("storagePath", None)
+        semaphore = asyncio.Semaphore(8)
+
+        async def sign_img(image: dict[str, Any]) -> None:
+            path = image.pop("storagePath", None)
+            if path:
+                async with semaphore:
+                    image["url"] = await _resolve_image_url_safe(path, image.get("url"))
+
+        tasks = [sign_img(img) for hall in halls for img in hall["images"]]
+        if tasks:
+            await asyncio.gather(*tasks)
         return {"success": True, "requestId": _request_id(request), "halls": halls}
     except Exception as error:
         raise _migration_required(error) from error
@@ -456,6 +708,16 @@ async def _room_quote_data(db: AsyncSession, payload: RoomQuotePayload) -> dict[
     ):
         raise HTTPException(status_code=422, detail="Guest count exceeds this room type's capacity.")
 
+    tz_name = get_settings().hotel_timezone
+    local_in = to_hotel_local(payload.check_in_at, tz_name)
+    local_out = to_hotel_local(payload.check_out_at, tz_name)
+    check_in_date = local_in.date()
+    check_out_date = local_out.date()
+    if check_out_date <= check_in_date:
+        raise HTTPException(status_code=422, detail="The stay must include at least one night.")
+    today_local = datetime.now(get_hotel_timezone(tz_name)).date()
+    require_clean = check_in_date <= today_local
+
     rate_result = await db.execute(text("""
         SELECT id, room_type_id, meal_plan, pricing_unit, booking_mode, base_price,
                extra_adult_price, extra_child_price, food_price_per_person, tax_percent,
@@ -467,8 +729,8 @@ async def _room_quote_data(db: AsyncSession, payload: RoomQuotePayload) -> dict[
     """), {
         "rate_plan_id": payload.rate_plan_id,
         "room_type_id": payload.room_type_id,
-        "check_in_date": payload.check_in_at.date(),
-        "check_out_date": payload.check_out_at.date(),
+        "check_in_date": check_in_date,
+        "check_out_date": check_out_date,
     })
     rate_plan = rate_result.mappings().first()
     if rate_plan is None:
@@ -483,7 +745,7 @@ async def _room_quote_data(db: AsyncSession, payload: RoomQuotePayload) -> dict[
         FROM public.pns_rooms r
         WHERE r.room_type_id = :room_type_id
           AND r.is_active AND r.operational_status = 'active'
-          AND r.housekeeping_status IN ('clean', 'inspected')
+          AND (NOT :require_clean OR r.housekeeping_status IN ('clean', 'inspected'))
           AND NOT EXISTS (
             SELECT 1 FROM public.pns_room_reservations rr
             WHERE rr.room_id = r.id
@@ -498,6 +760,7 @@ async def _room_quote_data(db: AsyncSession, payload: RoomQuotePayload) -> dict[
           )
     """), {
         "room_type_id": payload.room_type_id,
+        "require_clean": require_clean,
         "check_in_at": payload.check_in_at,
         "check_out_at": payload.check_out_at,
     })
@@ -517,15 +780,14 @@ async def _room_quote_data(db: AsyncSession, payload: RoomQuotePayload) -> dict[
         ORDER BY rate_date, (override_price IS NOT NULL) DESC, priority DESC
     """), {
         "rate_plan_id": payload.rate_plan_id,
-        "check_in_date": payload.check_in_at.date(),
-        "check_out_date": payload.check_out_at.date(),
+        "check_in_date": check_in_date,
+        "check_out_date": check_out_date,
     })
     daily_rates = {
         row["rate_date"]: dict(row) for row in daily_result.mappings().all()
     }
-    return {
-        "ratePlan": dict(rate_plan),
-        "quote": calculate_room_quote(
+    try:
+        quote = calculate_room_quote(
             rate_plan=dict(rate_plan),
             check_in=payload.check_in_at,
             check_out=payload.check_out_at,
@@ -534,8 +796,15 @@ async def _room_quote_data(db: AsyncSession, payload: RoomQuotePayload) -> dict[
             room_count=payload.rooms,
             daily_rates=daily_rates,
             meal_plan=payload.meal_plan,
-        ),
+            hotel_timezone=tz_name,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    return {
+        "ratePlan": dict(rate_plan),
+        "quote": quote,
         "availableRooms": available_rooms,
+        "requireClean": require_clean,
     }
 
 
@@ -547,7 +816,7 @@ async def public_room_availability(
     check_in_at: datetime,
     check_out_at: datetime,
     rooms: int = Query(default=1, ge=1, le=20),
-    adults: int = Query(default=1, ge=0, le=40),
+    adults: int = Query(default=1, ge=1, le=40),
     children: int = Query(default=0, ge=0, le=40),
 ) -> dict[str, Any]:
     if (
@@ -556,6 +825,15 @@ async def public_room_availability(
         or check_out_at <= check_in_at
     ):
         raise HTTPException(status_code=422, detail="Provide a valid timezone-aware stay interval.")
+    tz_name = get_settings().hotel_timezone
+    local_in = to_hotel_local(check_in_at, tz_name)
+    local_out = to_hotel_local(check_out_at, tz_name)
+    today_local = datetime.now(get_hotel_timezone(tz_name)).date()
+    if local_in.date() < today_local:
+        raise HTTPException(status_code=422, detail="Check-in date cannot be in the past.")
+    if local_out.date() <= local_in.date():
+        raise HTTPException(status_code=422, detail="The stay must include at least one night.")
+    require_clean = local_in.date() <= today_local
     try:
         room_type_result = await db.execute(text("""
             SELECT max_adults, max_children, max_occupancy
@@ -574,7 +852,7 @@ async def public_room_availability(
             SELECT count(*) FROM public.pns_rooms r
             WHERE r.room_type_id = :room_type_id
               AND r.is_active AND r.operational_status = 'active'
-              AND r.housekeeping_status IN ('clean', 'inspected')
+              AND (NOT :require_clean OR r.housekeeping_status IN ('clean', 'inspected'))
               AND NOT EXISTS (
                 SELECT 1 FROM public.pns_room_reservations rr
                 WHERE rr.room_id = r.id
@@ -589,6 +867,7 @@ async def public_room_availability(
               )
         """), {
             "room_type_id": room_type_id,
+            "require_clean": require_clean,
             "check_in_at": check_in_at,
             "check_out_at": check_out_at,
         })
@@ -611,6 +890,9 @@ async def public_room_quote(
     db: Database,
     request: Request,
 ) -> dict[str, Any]:
+    await _enforce_rate_limit(
+        request, public_quote_rate_limiter, "Too many quote requests. Please try again shortly."
+    )
     try:
         data = await _room_quote_data(db, payload)
         return {
@@ -632,53 +914,21 @@ async def create_public_room_reservation(
     request: Request,
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> dict[str, Any]:
-    key = (idempotency_key or str(uuid4())).strip()
-    if not key or len(key) > 128:
-        raise HTTPException(status_code=400, detail="Idempotency-Key must be between 1 and 128 characters.")
+    await _enforce_rate_limit(
+        request,
+        public_booking_rate_limiter,
+        "Too many reservation attempts. Please wait a few minutes and try again.",
+    )
+    key = _resolve_idempotency_key(idempotency_key)
     request_snapshot = payload.model_dump(mode="json")
     now = datetime.now(timezone.utc)
     hold_expires_at = now + timedelta(minutes=15)
     try:
-        previous = await db.execute(text("""
-            SELECT id, booking_reference, status, total, currency, pricing_snapshot
-            FROM public.pns_bookings WHERE idempotency_key = :key
-        """), {"key": key})
-        existing = previous.mappings().first()
-        if existing is not None:
-            snapshot = existing["pricing_snapshot"]
-            if snapshot.get("request") != request_snapshot:
-                raise HTTPException(
-                    status_code=409,
-                    detail="This idempotency key was already used for a different reservation.",
-                )
-            return {
-                "success": True,
-                "requestId": _request_id(request),
-                "bookingReference": existing["booking_reference"],
-                "status": existing["status"],
-                "total": existing["total"],
-                "currency": existing["currency"],
-                "idempotentReplay": True,
-            }
+        replay = await _idempotent_booking_replay(db, request, key, request_snapshot, "room")
+        if replay is not None:
+            return replay
 
-        await db.execute(text("""
-            UPDATE public.pns_room_reservations
-            SET status = 'expired', updated_at = now()
-            WHERE status = 'held' AND hold_expires_at <= now()
-        """))
-        await db.execute(text("""
-            UPDATE public.pns_booking_holds
-            SET status = 'expired', updated_at = now()
-            WHERE status = 'active' AND expires_at <= now()
-        """))
-        await db.execute(text("""
-            UPDATE public.pns_bookings
-            SET status = 'expired', updated_at = now()
-            WHERE status = 'held' AND NOT EXISTS (
-              SELECT 1 FROM public.pns_booking_holds h
-              WHERE h.booking_id = pns_bookings.id AND h.status = 'active'
-            )
-        """))
+        await _expire_holds_for_type(db, "room")
         quote_data = await _room_quote_data(
             db,
             RoomQuotePayload(
@@ -693,6 +943,7 @@ async def create_public_room_reservation(
             ),
         )
         quote = quote_data["quote"]
+        require_clean = bool(quote_data.get("requireClean", False))
         customer_result = await db.execute(text("""
             INSERT INTO public.pns_customers (full_name, email, phone)
             VALUES (:full_name, :email, :phone)
@@ -748,11 +999,12 @@ async def create_public_room_reservation(
             FROM public.pns_rooms r
             WHERE r.room_type_id = :room_type_id
               AND r.is_active AND r.operational_status = 'active'
-              AND r.housekeeping_status IN ('clean', 'inspected')
+              AND (NOT :require_clean OR r.housekeeping_status IN ('clean', 'inspected'))
               AND NOT EXISTS (
                 SELECT 1 FROM public.pns_room_reservations rr
                 WHERE rr.room_id = r.id
                   AND rr.status IN ('held', 'confirmed', 'checked_in')
+                  AND (rr.status <> 'held' OR rr.hold_expires_at > now())
                   AND rr.reserved_during && tstzrange(:check_in_at, :check_out_at, '[)')
               )
               AND NOT EXISTS (
@@ -765,6 +1017,7 @@ async def create_public_room_reservation(
             LIMIT :rooms
         """), {
             "room_type_id": payload.room_type_id,
+            "require_clean": require_clean,
             "check_in_at": payload.check_in_at,
             "check_out_at": payload.check_out_at,
             "rooms": payload.rooms,
@@ -834,11 +1087,11 @@ async def _banquet_quote_data(
     expected_guests: int,
     lock_hall: bool = False,
 ) -> dict[str, Any]:
-    hall_result = await db.execute(text("""
+    lock_clause = " FOR UPDATE" if lock_hall else ""
+    hall_result = await db.execute(text(f"""
         SELECT id, min_guests, max_guests, setup_buffer_minutes, cleanup_buffer_minutes
         FROM public.pns_banquet_halls
-        WHERE id = :id AND is_active AND is_public
-        FOR UPDATE
+        WHERE id = :id AND is_active AND is_public{lock_clause}
     """), {"id": hall_id})
     hall = hall_result.mappings().first()
     if hall is None:
@@ -846,18 +1099,26 @@ async def _banquet_quote_data(
     if expected_guests < hall["min_guests"] or expected_guests > hall["max_guests"]:
         raise HTTPException(status_code=422, detail="Guest count is outside this hall's limits.")
 
+    tz_name = get_settings().hotel_timezone
+    local_start = to_hotel_local(event_start_at, tz_name)
+    local_end = to_hotel_local(event_end_at, tz_name)
+    event_start_date = local_start.date()
+    event_end_date = local_end.date()
+    if local_end.time() == time(0, 0) and event_end_date > event_start_date:
+        event_end_date -= timedelta(days=1)
+
     rate_result = await db.execute(text("""
         SELECT id, hall_id, package_id, name, pricing_model, base_price,
                per_person_price, extra_hour_price, decoration_charge, tax_percent
         FROM public.pns_banquet_rate_plans
         WHERE id = :rate_plan_id AND hall_id = :hall_id AND is_active
           AND (valid_dates IS NULL OR valid_dates @>
-               daterange(:event_start_date, :event_end_date, '[)'))
+               daterange(:event_start_date, :event_end_date, '[]'))
     """), {
         "rate_plan_id": rate_plan_id,
         "hall_id": hall_id,
-        "event_start_date": event_start_at.date(),
-        "event_end_date": event_end_at.date(),
+        "event_start_date": event_start_date,
+        "event_end_date": event_end_date,
     })
     rate_plan = rate_result.mappings().first()
     if rate_plan is None:
@@ -894,12 +1155,15 @@ async def _banquet_quote_data(
     if conflict.scalar_one():
         raise HTTPException(status_code=409, detail="The hall is not available for the selected time.")
 
-    quote = calculate_banquet_quote(
-        rate_plan=dict(rate_plan),
-        start_at=event_start_at,
-        end_at=event_end_at,
-        guests=expected_guests,
-    )
+    try:
+        quote = calculate_banquet_quote(
+            rate_plan=dict(rate_plan),
+            start_at=event_start_at,
+            end_at=event_end_at,
+            guests=expected_guests,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
     return {
         "hall": dict(hall),
         "ratePlan": dict(rate_plan),
@@ -974,6 +1238,9 @@ async def public_banquet_quote(
     db: Database,
     request: Request,
 ) -> dict[str, Any]:
+    await _enforce_rate_limit(
+        request, public_quote_rate_limiter, "Too many quote requests. Please try again shortly."
+    )
     try:
         data = await _banquet_quote_data(
             db,
@@ -983,6 +1250,7 @@ async def public_banquet_quote(
             event_start_at=payload.event_start_at,
             event_end_at=payload.event_end_at,
             expected_guests=payload.expected_guests,
+            lock_hall=False,
         )
         return {
             "success": True,
@@ -1002,52 +1270,20 @@ async def create_banquet_enquiry(
     request: Request,
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> dict[str, Any]:
-    key = (idempotency_key or str(uuid4())).strip()
-    if not key or len(key) > 128:
-        raise HTTPException(status_code=400, detail="Idempotency-Key must be between 1 and 128 characters.")
+    await _enforce_rate_limit(
+        request,
+        public_booking_rate_limiter,
+        "Too many enquiry attempts. Please wait a few minutes and try again.",
+    )
+    key = _resolve_idempotency_key(idempotency_key)
     request_snapshot = payload.model_dump(mode="json")
-    hold_expires_at = datetime.now(timezone.utc) + timedelta(hours=24)
+    hold_expires_at = datetime.now(timezone.utc) + timedelta(hours=2)
     try:
-        previous = await db.execute(text("""
-            SELECT id, booking_reference, status, total, currency, pricing_snapshot
-            FROM public.pns_bookings WHERE idempotency_key = :key
-        """), {"key": key})
-        existing = previous.mappings().first()
-        if existing is not None:
-            snapshot = existing["pricing_snapshot"]
-            if snapshot.get("request") != request_snapshot:
-                raise HTTPException(
-                    status_code=409,
-                    detail="This idempotency key was already used for a different enquiry.",
-                )
-            return {
-                "success": True,
-                "requestId": _request_id(request),
-                "bookingReference": existing["booking_reference"],
-                "status": existing["status"],
-                "total": existing["total"],
-                "currency": existing["currency"],
-                "idempotentReplay": True,
-            }
+        replay = await _idempotent_booking_replay(db, request, key, request_snapshot, "banquet")
+        if replay is not None:
+            return replay
 
-        await db.execute(text("""
-            UPDATE public.pns_banquet_reservations
-            SET status = 'expired', updated_at = now()
-            WHERE status = 'held' AND hold_expires_at <= now()
-        """))
-        await db.execute(text("""
-            UPDATE public.pns_booking_holds
-            SET status = 'expired', updated_at = now()
-            WHERE status = 'active' AND expires_at <= now()
-        """))
-        await db.execute(text("""
-            UPDATE public.pns_bookings
-            SET status = 'expired', updated_at = now()
-            WHERE status = 'held' AND NOT EXISTS (
-              SELECT 1 FROM public.pns_booking_holds h
-              WHERE h.booking_id = pns_bookings.id AND h.status = 'active'
-            )
-        """))
+        await _expire_holds_for_type(db, "banquet")
         data = await _banquet_quote_data(
             db,
             hall_id=payload.hall_id,
@@ -1150,56 +1386,76 @@ async def create_banquet_enquiry(
 async def room_overview(
     db: Database,
     request: Request,
-    _: Annotated[AdminContext, Depends(require_permission("rooms.read"))],
 ) -> dict[str, Any]:
+    actor = await _require_any_permission(request, db, ("rooms.read", "banquet.read"))
+    can_read_rooms = "rooms.read" in actor.permissions
+    can_read_banquet = "banquet.read" in actor.permissions
     try:
-        result = await db.execute(text("""
-            SELECT
-              (SELECT count(*) FROM public.pns_room_types) AS room_types,
-              (SELECT count(*) FROM public.pns_rooms) AS physical_rooms,
-              (SELECT count(*) FROM public.pns_rooms
-               WHERE is_active AND operational_status='active'
-                 AND housekeeping_status IN ('clean', 'inspected')
-                 AND NOT EXISTS (
-                   SELECT 1 FROM public.pns_room_reservations rr
-                   WHERE rr.room_id = pns_rooms.id
-                     AND rr.status IN ('held', 'confirmed', 'checked_in')
-                     AND rr.reserved_during @> now()
-                 )
-                 AND NOT EXISTS (
-                   SELECT 1 FROM public.pns_room_blocks rb
-                   WHERE rb.room_id = pns_rooms.id AND rb.status='active'
-                     AND rb.blocked_during @> now()
-                 )) AS available_rooms,
-              (SELECT count(*) FROM public.pns_rooms
-               WHERE EXISTS (
-                 SELECT 1 FROM public.pns_room_reservations rr
-                 WHERE rr.room_id = pns_rooms.id
-                   AND rr.status IN ('confirmed', 'checked_in')
-                   AND rr.reserved_during @> now()
-               )) AS occupied_rooms,
-              (SELECT count(*) FROM public.pns_rooms
-               WHERE operational_status='out_of_service') AS maintenance_rooms,
-              (SELECT count(*) FROM public.pns_rooms
-               WHERE is_active=false OR operational_status='retired') AS blocked_rooms,
-              (SELECT count(*) FROM public.pns_bookings
-               WHERE booking_type='room' AND status IN ('held','confirmed','pending_payment')) AS active_reservations,
-              (SELECT count(*) FROM public.pns_booking_rooms br
-               JOIN public.pns_bookings b ON b.id=br.booking_id
-               WHERE b.booking_type='room' AND b.status IN ('held','confirmed','pending_payment')
-                 AND br.check_in_at >= now()) AS upcoming_check_ins,
-              (SELECT count(*) FROM public.pns_booking_rooms br
-               JOIN public.pns_bookings b ON b.id=br.booking_id
-               WHERE b.booking_type='room' AND b.status IN ('held','confirmed','pending_payment')
-                 AND br.check_out_at >= now()) AS upcoming_check_outs,
-              (SELECT count(*) FROM public.pns_banquet_halls) AS halls,
-              (SELECT count(*) FROM public.pns_banquet_halls
-               WHERE is_active) AS active_halls,
-              (SELECT count(*) FROM public.pns_banquet_reservations
-               WHERE status='confirmed' AND event_start_at >= now()) AS upcoming_events
-        """))
-        row = result.mappings().one()
-        return {"success": True, "requestId": _request_id(request), "overview": dict(row)}
+        overview: dict[str, Any] = {}
+        if can_read_rooms:
+            room_res = await db.execute(text("""
+                SELECT
+                  (SELECT count(*) FROM public.pns_room_types) AS room_types,
+                  (SELECT count(*) FROM public.pns_rooms) AS physical_rooms,
+                  (SELECT count(*) FROM public.pns_rooms
+                   WHERE is_active AND operational_status='active'
+                     AND housekeeping_status IN ('clean', 'inspected')
+                     AND NOT EXISTS (
+                       SELECT 1 FROM public.pns_room_reservations rr
+                       WHERE rr.room_id = pns_rooms.id
+                         AND rr.status IN ('held', 'confirmed', 'checked_in')
+                         AND (rr.status <> 'held' OR rr.hold_expires_at > now())
+                         AND rr.reserved_during @> now()
+                     )
+                     AND NOT EXISTS (
+                       SELECT 1 FROM public.pns_room_blocks rb
+                       WHERE rb.room_id = pns_rooms.id AND rb.status='active'
+                         AND rb.blocked_during @> now()
+                     )) AS available_rooms,
+                  (SELECT count(*) FROM public.pns_rooms
+                   WHERE EXISTS (
+                     SELECT 1 FROM public.pns_room_reservations rr
+                     WHERE rr.room_id = pns_rooms.id
+                       AND rr.status IN ('confirmed', 'checked_in')
+                       AND rr.reserved_during @> now()
+                   )) AS occupied_rooms,
+                  (SELECT count(*) FROM public.pns_rooms
+                   WHERE operational_status='out_of_service') AS maintenance_rooms,
+                  (SELECT count(*) FROM public.pns_rooms r
+                   WHERE EXISTS (
+                     SELECT 1 FROM public.pns_room_blocks rb
+                     WHERE rb.room_id = r.id AND rb.status = 'active'
+                       AND rb.blocked_during @> now()
+                   )) AS blocked_rooms,
+                  (SELECT count(*) FROM public.pns_bookings b
+                   WHERE b.booking_type='room'
+                     AND (
+                       b.status IN ('confirmed','pending_payment')
+                       OR (b.status = 'held' AND EXISTS (
+                         SELECT 1 FROM public.pns_booking_holds h
+                         WHERE h.booking_id = b.id AND h.status = 'active' AND h.expires_at > now()
+                       ))
+                     )) AS active_reservations,
+                  (SELECT count(*) FROM public.pns_booking_rooms br
+                   JOIN public.pns_bookings b ON b.id=br.booking_id
+                   WHERE b.booking_type='room' AND b.status IN ('confirmed','pending_payment')
+                     AND br.check_in_at >= now()) AS upcoming_check_ins,
+                  (SELECT count(*) FROM public.pns_booking_rooms br
+                   JOIN public.pns_bookings b ON b.id=br.booking_id
+                   WHERE b.booking_type='room' AND b.status IN ('confirmed','pending_payment')
+                     AND br.check_out_at >= now()) AS upcoming_check_outs
+            """))
+            overview.update(dict(room_res.mappings().one()))
+        if can_read_banquet:
+            banquet_res = await db.execute(text("""
+                SELECT
+                  (SELECT count(*) FROM public.pns_banquet_halls) AS halls,
+                  (SELECT count(*) FROM public.pns_banquet_halls WHERE is_active) AS active_halls,
+                  (SELECT count(*) FROM public.pns_banquet_reservations
+                   WHERE status='confirmed' AND event_start_at >= now()) AS upcoming_events
+            """))
+            overview.update(dict(banquet_res.mappings().one()))
+        return {"success": True, "requestId": _request_id(request), "overview": overview}
     except Exception as error:
         raise _migration_required(error) from error
 
@@ -1209,10 +1465,11 @@ async def list_room_types(
     db: Database,
     request: Request,
     _: Annotated[AdminContext, Depends(require_permission("rooms.read"))],
-    search: str | None = Query(default=None),
+    search: str | None = Query(default=None, max_length=120),
     offset: int = Query(default=0, ge=0),
     limit: int = Query(default=50, ge=1, le=200),
 ) -> dict[str, Any]:
+    escaped_search = escape_ilike(search.strip()) if search and search.strip() else ""
     try:
         query = """
             SELECT rt.*,
@@ -1226,6 +1483,7 @@ async def list_room_types(
                     SELECT 1 FROM public.pns_room_reservations rr
                     WHERE rr.room_id = r.id
                       AND rr.status IN ('held', 'confirmed', 'checked_in')
+                      AND (rr.status <> 'held' OR rr.hold_expires_at > now())
                       AND rr.reserved_during @> now()
                   )
                   AND NOT EXISTS (
@@ -1236,20 +1494,20 @@ async def list_room_types(
               ) AS available_now
             FROM public.pns_room_types rt
             LEFT JOIN public.pns_rooms r ON r.room_type_id = rt.id
-            WHERE (:search = '' OR rt.name ILIKE '%' || :search || '%' OR rt.description ILIKE '%' || :search || '%')
+            WHERE (:search = '' OR rt.name ILIKE '%' || :search || '%' ESCAPE '\\' OR rt.description ILIKE '%' || :search || '%' ESCAPE '\\')
             GROUP BY rt.id
             ORDER BY rt.display_order, rt.name
             OFFSET :offset LIMIT :limit
         """
         result = await db.execute(
             text(query),
-            {"search": search or "", "offset": offset, "limit": limit},
+            {"search": escaped_search, "offset": offset, "limit": limit},
         )
         rows = result.mappings().all()
         count = await db.execute(text("""
             SELECT count(*) AS total FROM public.pns_room_types rt
-            WHERE (:search = '' OR rt.name ILIKE '%' || :search || '%' OR rt.description ILIKE '%' || :search || '%')
-        """), {"search": search or ""})
+            WHERE (:search = '' OR rt.name ILIKE '%' || :search || '%' ESCAPE '\\' OR rt.description ILIKE '%' || :search || '%' ESCAPE '\\')
+        """), {"search": escaped_search})
         return {
             "success": True,
             "requestId": _request_id(request),
@@ -1303,15 +1561,33 @@ async def patch_room_type(
     request: Request,
     actor: Annotated[AdminContext, Depends(require_permission("rooms.update"))],
 ) -> dict[str, Any]:
-    updates = payload.model_dump(exclude_unset=True)
+    raw_updates = payload.model_dump(exclude_unset=True)
+    updates = {k: raw_updates[k] for k in RoomTypePatch.model_fields if k in raw_updates}
     if not updates:
         raise HTTPException(status_code=400, detail="No supported fields were provided.")
     assignments = ", ".join(
-        f"{key} = :{key}" for key in updates
+        f"{key} = :{key}" for key in RoomTypePatch.model_fields if key in updates
     )
     updates["id"] = room_type_id
     updates["updated_at"] = datetime.now(timezone.utc)
     try:
+        if updates.get("is_active") is False:
+            active_res = await db.execute(text("""
+                SELECT EXISTS (
+                  SELECT 1 FROM public.pns_room_reservations rr
+                  JOIN public.pns_booking_rooms br ON br.id = rr.booking_room_id
+                  WHERE br.room_type_id = :id
+                    AND rr.status IN ('held', 'confirmed', 'checked_in')
+                    AND (rr.status <> 'held' OR rr.hold_expires_at > now())
+                    AND upper(rr.reserved_during) > now()
+                )
+            """), {"id": room_type_id})
+            if active_res.scalar_one():
+                await db.rollback()
+                raise HTTPException(
+                    status_code=409,
+                    detail="This room type has active or upcoming reservations and cannot be deactivated.",
+                )
         result = await db.execute(text(
             f"UPDATE public.pns_room_types SET {assignments}, updated_at = :updated_at "
             "WHERE id = :id RETURNING *"
@@ -1347,6 +1623,22 @@ async def archive_room_type(
     actor: Annotated[AdminContext, Depends(require_permission("rooms.archive"))],
 ) -> dict[str, Any]:
     try:
+        active_res = await db.execute(text("""
+            SELECT EXISTS (
+              SELECT 1 FROM public.pns_room_reservations rr
+              JOIN public.pns_booking_rooms br ON br.id = rr.booking_room_id
+              WHERE br.room_type_id = :id
+                AND rr.status IN ('held', 'confirmed', 'checked_in')
+                AND (rr.status <> 'held' OR rr.hold_expires_at > now())
+                AND upper(rr.reserved_during) > now()
+            )
+        """), {"id": room_type_id})
+        if active_res.scalar_one():
+            await db.rollback()
+            raise HTTPException(
+                status_code=409,
+                detail="This room type has active or upcoming reservations and cannot be archived.",
+            )
         result = await db.execute(text("""
             UPDATE public.pns_room_types
             SET is_active=false, is_public=false, updated_at=:updated_at
@@ -1373,20 +1665,21 @@ async def archive_room_type(
 async def list_physical_rooms(
     db: Database,
     request: Request,
-    _: Annotated[AdminContext, Depends(require_permission("rooms.read"))],
     search: str | None = Query(default=None, max_length=120),
     room_type_id: UUID | None = Query(default=None),
     offset: int = Query(default=0, ge=0),
     limit: int = Query(default=50, ge=1, le=200),
 ) -> dict[str, Any]:
+    await _require_any_permission(request, db, ("rooms.read", "rooms.inventory.manage"))
+    escaped_search = escape_ilike(search.strip()) if search and search.strip() else ""
     filters = """
-        (:search = '' OR r.room_number ILIKE '%' || :search || '%'
-         OR COALESCE(r.floor, '') ILIKE '%' || :search || '%'
-         OR rt.name ILIKE '%' || :search || '%')
+        (:search = '' OR r.room_number ILIKE '%' || :search || '%' ESCAPE '\\'
+         OR COALESCE(r.floor, '') ILIKE '%' || :search || '%' ESCAPE '\\'
+         OR rt.name ILIKE '%' || :search || '%' ESCAPE '\\')
         AND (CAST(:room_type_id AS uuid) IS NULL OR r.room_type_id = CAST(:room_type_id AS uuid))
     """
     params = {
-        "search": search or "",
+        "search": escaped_search,
         "room_type_id": room_type_id,
         "offset": offset,
         "limit": limit,
@@ -1401,6 +1694,7 @@ async def list_physical_rooms(
                   SELECT 1 FROM public.pns_room_reservations rr
                   WHERE rr.room_id = r.id
                     AND rr.status IN ('held', 'confirmed', 'checked_in')
+                    AND (rr.status <> 'held' OR rr.hold_expires_at > now())
                     AND rr.reserved_during @> now()
                 )
                 AND NOT EXISTS (
@@ -1439,6 +1733,18 @@ async def create_physical_room(
     actor: Annotated[AdminContext, Depends(require_permission("rooms.inventory.manage"))],
 ) -> dict[str, Any]:
     try:
+        rt_check = await db.execute(
+            text("SELECT is_active FROM public.pns_room_types WHERE id = :id"),
+            {"id": payload.room_type_id},
+        )
+        rt_row = rt_check.mappings().first()
+        if rt_row is None:
+            raise HTTPException(status_code=404, detail="Selected room type not found.")
+        if payload.is_active and not rt_row["is_active"]:
+            raise HTTPException(
+                status_code=409,
+                detail="Cannot add an active physical room to an archived room type.",
+            )
         result = await db.execute(text("""
             INSERT INTO public.pns_rooms
               (room_number, room_type_id, floor, operational_status, housekeeping_status,
@@ -1455,6 +1761,9 @@ async def create_physical_room(
         )
         await db.commit()
         return {"success": True, "requestId": _request_id(request), "item": dict(row)}
+    except HTTPException:
+        await db.rollback()
+        raise
     except IntegrityError as error:
         await db.rollback()
         raise HTTPException(
@@ -1474,9 +1783,15 @@ async def patch_physical_room(
     request: Request,
     actor: Annotated[AdminContext, Depends(require_permission("rooms.inventory.manage"))],
 ) -> dict[str, Any]:
-    updates = payload.model_dump(exclude_unset=True)
+    raw_updates = payload.model_dump(exclude_unset=True)
+    updates = {k: raw_updates[k] for k in PhysicalRoomPatch.model_fields if k in raw_updates}
     if not updates:
         raise HTTPException(status_code=400, detail="No supported fields were provided.")
+    if updates.get("operational_status") == "retired" and updates.get("is_active") is True:
+        raise HTTPException(
+            status_code=422,
+            detail="A retired physical room cannot remain active in inventory.",
+        )
     try:
         current = await db.execute(
             text("SELECT * FROM public.pns_rooms WHERE id = :id FOR UPDATE"),
@@ -1506,6 +1821,7 @@ async def patch_physical_room(
                   SELECT 1 FROM public.pns_room_reservations
                   WHERE room_id = :id
                     AND status IN ('held', 'confirmed', 'checked_in')
+                    AND (status <> 'held' OR hold_expires_at > now())
                     AND upper(reserved_during) > now()
                 )
             """), {"id": room_id})
@@ -1516,7 +1832,9 @@ async def patch_physical_room(
                     detail="This room has an active or upcoming reservation and cannot be removed from inventory.",
                 )
 
-        assignments = ", ".join(f"{key} = :{key}" for key in updates)
+        assignments = ", ".join(
+            f"{key} = :{key}" for key in PhysicalRoomPatch.model_fields if key in updates
+        )
         updates["id"] = room_id
         updates["updated_at"] = datetime.now(timezone.utc)
         result = await db.execute(text(
@@ -1563,6 +1881,7 @@ async def archive_physical_room(
               SELECT 1 FROM public.pns_room_reservations
               WHERE room_id = :id
                 AND status IN ('held', 'confirmed', 'checked_in')
+                AND (status <> 'held' OR hold_expires_at > now())
                 AND upper(reserved_during) > now()
             )
         """), {"id": room_id})
@@ -1597,7 +1916,7 @@ async def list_room_reservations(
     db: Database,
     request: Request,
     _: Annotated[AdminContext, Depends(require_permission("rooms.reservations.read"))],
-    status: str | None = Query(default=None, max_length=30),
+    status: RoomReservationStatusFilter | None = Query(default=None),
     offset: int = Query(default=0, ge=0),
     limit: int = Query(default=50, ge=1, le=200),
 ) -> dict[str, Any]:
@@ -1605,7 +1924,9 @@ async def list_room_reservations(
         params = {"status": status, "offset": offset, "limit": limit}
         result = await db.execute(text("""
             SELECT rr.id AS reservation_id, rr.status AS reservation_status,
-                   rr.reserved_during, rr.hold_expires_at, b.id AS booking_id,
+                   lower(rr.reserved_during) AS reserved_start_at,
+                   upper(rr.reserved_during) AS reserved_end_at,
+                   rr.hold_expires_at, b.id AS booking_id,
                    b.booking_reference, b.status AS booking_status, b.total, b.currency,
                    c.full_name, c.email, c.phone, r.room_number, rt.name AS room_type_name,
                    br.check_in_at, br.check_out_at, br.adults, br.children
@@ -1630,7 +1951,7 @@ async def list_room_reservations(
         return {
             "success": True,
             "requestId": _request_id(request),
-            "items": [dict(row) for row in result.mappings().all()],
+            "items": [_serialize_row(row) for row in result.mappings().all()],
             "total": count.scalar_one(),
         }
     except Exception as error:
@@ -1655,19 +1976,8 @@ async def update_room_reservation_status(
         if booking is None:
             await db.rollback()
             raise HTTPException(status_code=404, detail="Room booking not found.")
-        transitions = {
-            "held": {"confirmed", "cancelled", "expired"},
-            "confirmed": {"checked_in", "cancelled"},
-            "checked_in": {"checked_out"},
-        }
-        if payload.status not in transitions.get(booking["status"], set()):
-            await db.rollback()
-            raise HTTPException(
-                status_code=409,
-                detail=f"A booking in {booking['status']} status cannot transition to {payload.status}.",
-            )
         reservations = await db.execute(text("""
-            SELECT rr.id, rr.status, rr.hold_expires_at
+            SELECT rr.id, rr.room_id, rr.status, rr.hold_expires_at
             FROM public.pns_room_reservations rr
             JOIN public.pns_booking_rooms br ON br.id = rr.booking_room_id
             WHERE br.booking_id = :booking_id
@@ -1677,6 +1987,25 @@ async def update_room_reservation_status(
         if not rows:
             await db.rollback()
             raise HTTPException(status_code=409, detail="The booking has no physical room allocation.")
+        row_statuses = {row["status"] for row in rows}
+        effective_status = (
+            "checked_in"
+            if row_statuses == {"checked_in"}
+            else "checked_out"
+            if row_statuses == {"checked_out"}
+            else booking["status"]
+        )
+        transitions = {
+            "held": {"confirmed", "cancelled", "expired"},
+            "confirmed": {"checked_in", "cancelled"},
+            "checked_in": {"checked_out"},
+        }
+        if payload.status not in transitions.get(effective_status, set()):
+            await db.rollback()
+            raise HTTPException(
+                status_code=409,
+                detail=f"A booking in {effective_status} status cannot transition to {payload.status}.",
+            )
         if payload.status == "confirmed" and any(
             row["status"] != "held"
             or row["hold_expires_at"] is None
@@ -1692,6 +2021,16 @@ async def update_room_reservation_status(
             FROM public.pns_booking_rooms br
             WHERE rr.booking_room_id = br.id AND br.booking_id = :booking_id
         """), {"status": payload.status, "booking_id": booking_id})
+        if payload.status == "checked_out":
+            checked_out_room_ids = [row["room_id"] for row in rows]
+            await db.execute(
+                text("""
+                    UPDATE public.pns_rooms
+                    SET housekeeping_status = 'dirty', updated_at = now()
+                    WHERE id = ANY(:room_ids)
+                """),
+                {"room_ids": checked_out_room_ids},
+            )
         booking_status = (
             "confirmed" if payload.status == "checked_in"
             else "completed" if payload.status == "checked_out"
@@ -1723,6 +2062,7 @@ async def update_room_reservation_status(
             "requestId": _request_id(request),
             "bookingId": str(booking_id),
             "status": booking_status,
+            "reservationStatus": payload.status,
         }
     except HTTPException:
         raise
@@ -1742,7 +2082,9 @@ async def list_room_blocks(
     try:
         result = await db.execute(text("""
             SELECT rb.id, rb.room_id, r.room_number, rt.name AS room_type_name,
-                   rb.blocked_during, rb.reason, rb.status, rb.created_at
+                   lower(rb.blocked_during) AS block_start_at,
+                   upper(rb.blocked_during) AS block_end_at,
+                   rb.reason, rb.status, rb.created_at
             FROM public.pns_room_blocks rb
             JOIN public.pns_rooms r ON r.id = rb.room_id
             JOIN public.pns_room_types rt ON rt.id = r.room_type_id
@@ -1753,7 +2095,7 @@ async def list_room_blocks(
         return {
             "success": True,
             "requestId": _request_id(request),
-            "items": [dict(row) for row in result.mappings().all()],
+            "items": [_serialize_row(row) for row in result.mappings().all()],
             "total": count.scalar_one(),
         }
     except Exception as error:
@@ -1799,7 +2141,8 @@ async def create_room_block(
               (room_id, blocked_during, reason, created_by)
             VALUES
               (:room_id, tstzrange(:start_at, :end_at, '[)'), :reason, :created_by)
-            RETURNING id, room_id, blocked_during, reason, status
+            RETURNING id, room_id, lower(blocked_during) AS block_start_at,
+                      upper(blocked_during) AS block_end_at, reason, status
         """), {
             "room_id": payload.room_id,
             "start_at": payload.start_at,
@@ -1813,7 +2156,7 @@ async def create_room_block(
             str(row["id"]), "success", _request_id(request)
         )
         await db.commit()
-        return {"success": True, "requestId": _request_id(request), "item": dict(row)}
+        return {"success": True, "requestId": _request_id(request), "item": _serialize_row(row)}
     except HTTPException:
         raise
     except IntegrityError as error:
@@ -1859,16 +2202,20 @@ async def list_banquet_reservations(
     db: Database,
     request: Request,
     _: Annotated[AdminContext, Depends(require_permission("banquet.reservations.read"))],
-    status: str | None = Query(default=None, max_length=30),
+    status: BanquetReservationStatusFilter | None = Query(default=None),
     offset: int = Query(default=0, ge=0),
     limit: int = Query(default=50, ge=1, le=200),
 ) -> dict[str, Any]:
     try:
         result = await db.execute(text("""
             SELECT br.id AS reservation_id, br.status AS reservation_status,
-                   br.event_start_at, br.event_end_at, br.reserved_during,
+                   br.event_start_at, br.event_end_at,
+                   lower(br.reserved_during) AS reserved_start_at,
+                   upper(br.reserved_during) AS reserved_end_at,
                    br.expected_guests, br.hold_expires_at, b.id AS booking_id,
                    b.booking_reference, b.status AS booking_status, b.total, b.currency,
+                   b.pricing_snapshot -> 'request' ->> 'notes' AS notes,
+                   COALESCE(b.pricing_snapshot -> 'request' -> 'additional_services', '[]'::jsonb) AS additional_services,
                    c.full_name, c.email, c.phone, h.name AS hall_name,
                    p.name AS package_name, br.price_snapshot
             FROM public.pns_banquet_reservations br
@@ -1876,19 +2223,21 @@ async def list_banquet_reservations(
             JOIN public.pns_customers c ON c.id = b.customer_id
             JOIN public.pns_banquet_halls h ON h.id = br.hall_id
             LEFT JOIN public.pns_banquet_packages p ON p.id = br.package_id
-            WHERE b.booking_type = 'banquet' AND (:status IS NULL OR b.status = :status)
+            WHERE b.booking_type = 'banquet'
+              AND (:status IS NULL OR b.status = :status OR br.status = :status)
             ORDER BY br.event_start_at DESC
             OFFSET :offset LIMIT :limit
         """), {"status": status, "offset": offset, "limit": limit})
         count = await db.execute(text("""
             SELECT count(*) FROM public.pns_banquet_reservations br
             JOIN public.pns_bookings b ON b.id = br.booking_id
-            WHERE b.booking_type = 'banquet' AND (:status IS NULL OR b.status = :status)
+            WHERE b.booking_type = 'banquet'
+              AND (:status IS NULL OR b.status = :status OR br.status = :status)
         """), {"status": status})
         return {
             "success": True,
             "requestId": _request_id(request),
-            "items": [dict(row) for row in result.mappings().all()],
+            "items": [_serialize_row(row) for row in result.mappings().all()],
             "total": count.scalar_one(),
         }
     except Exception as error:
@@ -1990,17 +2339,22 @@ async def list_banquet_calendar(
         result = await db.execute(text("""
             SELECT 'reservation' AS entry_type, br.id, br.hall_id, h.name AS hall_name,
                    br.event_start_at AS start_at, br.event_end_at AS end_at,
-                   br.reserved_during AS blocked_range, br.status, b.booking_reference AS label
+                   lower(br.reserved_during) AS blocked_start_at,
+                   upper(br.reserved_during) AS blocked_end_at,
+                   br.status, b.booking_reference AS label
             FROM public.pns_banquet_reservations br
             JOIN public.pns_banquet_halls h ON h.id = br.hall_id
             JOIN public.pns_bookings b ON b.id = br.booking_id
             WHERE br.reserved_during && tstzrange(:start_at, :end_at, '[)')
               AND br.status IN ('held', 'confirmed')
+              AND (br.status <> 'held' OR br.hold_expires_at > now())
               AND (:hall_id IS NULL OR br.hall_id = :hall_id)
             UNION ALL
             SELECT 'block' AS entry_type, bb.id, bb.hall_id, h.name AS hall_name,
                    lower(bb.blocked_during) AS start_at, upper(bb.blocked_during) AS end_at,
-                   bb.blocked_during AS blocked_range, bb.status, bb.reason AS label
+                   lower(bb.blocked_during) AS blocked_start_at,
+                   upper(bb.blocked_during) AS blocked_end_at,
+                   bb.status, bb.reason AS label
             FROM public.pns_banquet_blocks bb
             JOIN public.pns_banquet_halls h ON h.id = bb.hall_id
             WHERE bb.blocked_during && tstzrange(:start_at, :end_at, '[)')
@@ -2011,7 +2365,7 @@ async def list_banquet_calendar(
         return {
             "success": True,
             "requestId": _request_id(request),
-            "items": [dict(row) for row in result.mappings().all()],
+            "items": [_serialize_row(row) for row in result.mappings().all()],
         }
     except Exception as error:
         raise _migration_required(error) from error
@@ -2027,7 +2381,9 @@ async def list_banquet_blocks(
 ) -> dict[str, Any]:
     try:
         result = await db.execute(text("""
-            SELECT bb.id, bb.hall_id, h.name AS hall_name, bb.blocked_during,
+            SELECT bb.id, bb.hall_id, h.name AS hall_name,
+                   lower(bb.blocked_during) AS block_start_at,
+                   upper(bb.blocked_during) AS block_end_at,
                    bb.reason, bb.status, bb.created_at
             FROM public.pns_banquet_blocks bb
             JOIN public.pns_banquet_halls h ON h.id = bb.hall_id
@@ -2038,7 +2394,7 @@ async def list_banquet_blocks(
         return {
             "success": True,
             "requestId": _request_id(request),
-            "items": [dict(row) for row in result.mappings().all()],
+            "items": [_serialize_row(row) for row in result.mappings().all()],
             "total": count.scalar_one(),
         }
     except Exception as error:
@@ -2083,7 +2439,8 @@ async def create_banquet_block(
               (hall_id, blocked_during, reason, created_by)
             VALUES
               (:hall_id, tstzrange(:start_at, :end_at, '[)'), :reason, :created_by)
-            RETURNING id, hall_id, blocked_during, reason, status
+            RETURNING id, hall_id, lower(blocked_during) AS block_start_at,
+                      upper(blocked_during) AS block_end_at, reason, status
         """), {
             "hall_id": payload.hall_id,
             "start_at": payload.start_at,
@@ -2097,7 +2454,7 @@ async def create_banquet_block(
             str(row["id"]), "success", _request_id(request)
         )
         await db.commit()
-        return {"success": True, "requestId": _request_id(request), "item": dict(row)}
+        return {"success": True, "requestId": _request_id(request), "item": _serialize_row(row)}
     except HTTPException:
         raise
     except IntegrityError as error:
@@ -2337,22 +2694,23 @@ async def list_banquet_halls(
     db: Database,
     request: Request,
     _: Annotated[AdminContext, Depends(require_permission("banquet.read"))],
-    search: str | None = Query(default=None),
+    search: str | None = Query(default=None, max_length=120),
     offset: int = Query(default=0, ge=0),
     limit: int = Query(default=50, ge=1, le=200),
 ) -> dict[str, Any]:
+    escaped_search = escape_ilike(search.strip()) if search and search.strip() else ""
     try:
         result = await db.execute(text("""
             SELECT * FROM public.pns_banquet_halls
-            WHERE (:search = '' OR name ILIKE '%' || :search || '%' OR description ILIKE '%' || :search || '%')
+            WHERE (:search = '' OR name ILIKE '%' || :search || '%' ESCAPE '\\' OR description ILIKE '%' || :search || '%' ESCAPE '\\')
             ORDER BY display_order, name
             OFFSET :offset LIMIT :limit
-        """), {"search": search or "", "offset": offset, "limit": limit})
+        """), {"search": escaped_search, "offset": offset, "limit": limit})
         rows = result.mappings().all()
         count = await db.execute(text("""
             SELECT count(*) AS total FROM public.pns_banquet_halls
-            WHERE (:search = '' OR name ILIKE '%' || :search || '%' OR description ILIKE '%' || :search || '%')
-        """), {"search": search or ""})
+            WHERE (:search = '' OR name ILIKE '%' || :search || '%' ESCAPE '\\' OR description ILIKE '%' || :search || '%' ESCAPE '\\')
+        """), {"search": escaped_search})
         return {
             "success": True,
             "requestId": _request_id(request),
@@ -2408,18 +2766,36 @@ async def patch_banquet_hall(
     request: Request,
     actor: Annotated[AdminContext, Depends(require_permission("banquet.update"))],
 ) -> dict[str, Any]:
-    updates = payload.model_dump(exclude_unset=True)
+    raw_updates = payload.model_dump(exclude_unset=True)
+    updates = {k: raw_updates[k] for k in BanquetHallPatch.model_fields if k in raw_updates}
     if not updates:
         raise HTTPException(status_code=400, detail="No supported fields were provided.")
     assignments = ", ".join(
         f"{key} = CAST(:{key} AS jsonb)" if key == "facilities" else f"{key} = :{key}"
-        for key in updates
+        for key in BanquetHallPatch.model_fields
+        if key in updates
     )
     if "facilities" in updates:
         updates["facilities"] = json.dumps(updates["facilities"])
     updates["id"] = hall_id
     updates["updated_at"] = datetime.now(timezone.utc)
     try:
+        if updates.get("is_active") is False:
+            active_res = await db.execute(text("""
+                SELECT EXISTS (
+                  SELECT 1 FROM public.pns_banquet_reservations
+                  WHERE hall_id = :id
+                    AND status IN ('held', 'confirmed')
+                    AND (status <> 'held' OR hold_expires_at > now())
+                    AND upper(reserved_during) > now()
+                )
+            """), {"id": hall_id})
+            if active_res.scalar_one():
+                await db.rollback()
+                raise HTTPException(
+                    status_code=409,
+                    detail="This banquet hall has active or upcoming reservations and cannot be deactivated.",
+                )
         result = await db.execute(text(
             f"UPDATE public.pns_banquet_halls SET {assignments}, updated_at = :updated_at "
             "WHERE id = :id RETURNING *"
@@ -2455,6 +2831,21 @@ async def archive_banquet_hall(
     actor: Annotated[AdminContext, Depends(require_permission("banquet.archive"))],
 ) -> dict[str, Any]:
     try:
+        active_res = await db.execute(text("""
+            SELECT EXISTS (
+              SELECT 1 FROM public.pns_banquet_reservations
+              WHERE hall_id = :id
+                AND status IN ('held', 'confirmed')
+                AND (status <> 'held' OR hold_expires_at > now())
+                AND upper(reserved_during) > now()
+            )
+        """), {"id": hall_id})
+        if active_res.scalar_one():
+            await db.rollback()
+            raise HTTPException(
+                status_code=409,
+                detail="This banquet hall has active or upcoming reservations and cannot be archived.",
+            )
         result = await db.execute(text("""
             UPDATE public.pns_banquet_halls
             SET is_active=false, is_public=false, updated_at=:updated_at

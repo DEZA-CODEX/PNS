@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiFetch } from "@/lib/api-client";
 import { HotelOperationsPanel } from "./HotelOperationsPanel";
 
@@ -103,6 +103,7 @@ function Field({
   value,
   onChange,
   type = "text",
+  step,
   required = false,
   wide = false,
 }: {
@@ -111,6 +112,7 @@ function Field({
   value: string | number | boolean;
   onChange: (name: string, value: string | number | boolean) => void;
   type?: "text" | "number" | "textarea" | "checkbox";
+  step?: string;
   required?: boolean;
   wide?: boolean;
 }) {
@@ -147,11 +149,9 @@ function Field({
               required={required}
               type={type}
               min={type === "number" ? 0 : undefined}
-              step={type === "number" ? "any" : undefined}
+              step={type === "number" ? (step ?? "1") : undefined}
               value={String(value ?? "")}
-              onChange={(event) =>
-                onChange(name, type === "number" ? event.target.value : event.target.value)
-              }
+              onChange={(event) => onChange(name, event.target.value)}
               className={controlClass}
             />
           )}
@@ -262,6 +262,7 @@ function FormFields({
           name={name}
           label={label}
           type={type}
+          step={name === "room_size_sqm" ? "0.01" : "1"}
           required={required}
           wide={wide}
           value={values[name] ?? ""}
@@ -308,8 +309,28 @@ export function HotelManagement({ permissions }: { permissions: string[] }) {
   const canBanquetCreate = permissions.includes("banquet.create");
   const canBanquetEdit = permissions.includes("banquet.update");
   const canBanquetArchive = permissions.includes("banquet.archive");
+  const hasAnyHotelPermission = permissions.some(
+    (permission) => permission.startsWith("rooms.") || permission.startsWith("banquet."),
+  );
 
-  const [tab, setTab] = useState<Tab>("overview");
+  const tabs = useMemo(
+    () =>
+      [
+        ["overview", "Hotel Overview", canRoomRead || canBanquetRead],
+        ["rooms", "Room Management", canRoomRead],
+        ["inventory", "Physical Rooms", canRoomRead || canInventoryManage],
+        ["banquets", "Banquet Management", canBanquetRead],
+        ["operations", "Hotel Operations", hasAnyHotelPermission],
+      ] as const,
+    [canBanquetRead, canInventoryManage, canRoomRead, hasAnyHotelPermission],
+  );
+  const visibleTabs = useMemo(() => tabs.filter(([, , visible]) => visible), [tabs]);
+
+  const [tab, setTab] = useState<Tab>(() => visibleTabs[0]?.[0] ?? "overview");
+  const activeTab: Tab = visibleTabs.some(([value]) => value === tab)
+    ? tab
+    : (visibleTabs[0]?.[0] ?? "overview");
+  const loadControllerRef = useRef<AbortController | null>(null);
   const [overview, setOverview] = useState<Record<string, number> | null>(null);
   const [rooms, setRooms] = useState<RoomType[]>([]);
   const [inventoryRoomTypes, setInventoryRoomTypes] = useState<RoomType[]>([]);
@@ -330,30 +351,50 @@ export function HotelManagement({ permissions }: { permissions: string[] }) {
   const pageSize = 20;
 
   const load = useCallback(async () => {
+    loadControllerRef.current?.abort();
+    const controller = new AbortController();
+    loadControllerRef.current = controller;
+    if (activeTab === "operations") {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
       const tasks: Promise<void>[] = [];
-      if (canRoomRead && (tab === "overview" || tab === "rooms")) {
+      if (activeTab === "overview" && (canRoomRead || canBanquetRead)) {
         tasks.push(
           (async () => {
-            const [overviewResponse, listResponse] = await Promise.all([
-              tab === "overview" ? apiFetch("/hotel/admin/overview") : Promise.resolve(null),
-              apiFetch(
-                `/hotel/admin/room-types?search=${encodeURIComponent(search)}&offset=${offset}&limit=${pageSize}`,
-              ),
-            ]);
-            if (overviewResponse && !overviewResponse.ok)
-              throw new Error(await responseMessage(overviewResponse));
-            if (!listResponse.ok) throw new Error(await responseMessage(listResponse));
-            if (overviewResponse) setOverview((await overviewResponse.json()).overview);
-            const result = (await listResponse.json()) as Paginated<RoomType>;
-            setRooms(result.items);
-            setTotal(result.total);
+            const overviewResponse = await apiFetch("/hotel/admin/overview", {
+              signal: controller.signal,
+            });
+            if (!overviewResponse.ok) throw new Error(await responseMessage(overviewResponse));
+            const payload = (await overviewResponse.json().catch(() => ({}))) as {
+              overview?: Record<string, number>;
+            };
+            if (!controller.signal.aborted) {
+              setOverview(payload.overview ?? null);
+            }
           })(),
         );
       }
-      if (canRoomRead && tab === "inventory") {
+      if (canRoomRead && activeTab === "rooms") {
+        tasks.push(
+          (async () => {
+            const listResponse = await apiFetch(
+              `/hotel/admin/room-types?search=${encodeURIComponent(search)}&offset=${offset}&limit=${pageSize}`,
+              { signal: controller.signal },
+            );
+            if (!listResponse.ok) throw new Error(await responseMessage(listResponse));
+            const result = (await listResponse.json()) as Paginated<RoomType>;
+            if (!controller.signal.aborted) {
+              setRooms(result.items);
+              setTotal(result.total);
+            }
+          })(),
+        );
+      }
+      if ((canRoomRead || canInventoryManage) && activeTab === "inventory") {
         tasks.push(
           (async () => {
             const [inventoryResponse, typeResponse] = await Promise.all([
@@ -363,58 +404,63 @@ export function HotelManagement({ permissions }: { permissions: string[] }) {
                     ? `&room_type_id=${encodeURIComponent(inventoryTypeFilter)}`
                     : ""
                 }&offset=${offset}&limit=${pageSize}`,
+                { signal: controller.signal },
               ),
-              apiFetch("/hotel/admin/room-types?offset=0&limit=200"),
+              canRoomRead
+                ? apiFetch("/hotel/admin/room-types?offset=0&limit=200", {
+                    signal: controller.signal,
+                  })
+                : Promise.resolve(null),
             ]);
             if (!inventoryResponse.ok) throw new Error(await responseMessage(inventoryResponse));
-            if (!typeResponse.ok) throw new Error(await responseMessage(typeResponse));
+            if (typeResponse && !typeResponse.ok)
+              throw new Error(await responseMessage(typeResponse));
             const inventoryResult = (await inventoryResponse.json()) as Paginated<PhysicalRoom>;
-            const typeResult = (await typeResponse.json()) as Paginated<RoomType>;
-            setPhysicalRooms(inventoryResult.items);
-            setTotal(inventoryResult.total);
-            setInventoryRoomTypes(typeResult.items);
+            const typeResult = typeResponse
+              ? ((await typeResponse.json()) as Paginated<RoomType>)
+              : { items: [] as RoomType[], total: 0 };
+            if (!controller.signal.aborted) {
+              setPhysicalRooms(inventoryResult.items);
+              setTotal(inventoryResult.total);
+              setInventoryRoomTypes(typeResult.items);
+            }
           })(),
         );
       }
-      if (canBanquetRead && (tab === "overview" || tab === "banquets")) {
+      if (canBanquetRead && activeTab === "banquets") {
         tasks.push(
           (async () => {
             const listResponse = await apiFetch(
               `/hotel/admin/banquet-halls?search=${encodeURIComponent(search)}&offset=${offset}&limit=${pageSize}`,
+              { signal: controller.signal },
             );
             if (!listResponse.ok) throw new Error(await responseMessage(listResponse));
             const result = (await listResponse.json()) as Paginated<BanquetHall>;
-            setHalls(result.items);
-            if (tab === "banquets") setTotal(result.total);
+            if (!controller.signal.aborted) {
+              setHalls(result.items);
+              setTotal(result.total);
+            }
           })(),
         );
       }
       await Promise.all(tasks);
     } catch (reason) {
+      if (controller.signal.aborted) return;
       setError(
         reason instanceof Error ? reason.message : "Hotel management data could not be loaded.",
       );
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
-  }, [canBanquetRead, canRoomRead, inventoryTypeFilter, offset, pageSize, search, tab]);
+  }, [activeTab, canBanquetRead, canInventoryManage, canRoomRead, inventoryTypeFilter, offset, pageSize, search]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => void load(), 250);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      loadControllerRef.current?.abort();
+    };
   }, [load]);
-
-  const tabs = useMemo(
-    () =>
-      [
-        ["overview", "Hotel Overview", canRoomRead || canBanquetRead],
-        ["rooms", "Room Management", canRoomRead],
-        ["inventory", "Physical Rooms", canRoomRead],
-        ["banquets", "Banquet Management", canBanquetRead],
-        ["operations", "Hotel Operations", canRoomRead || canBanquetRead],
-      ] as const,
-    [canBanquetRead, canRoomRead],
-  );
 
   async function responseMessage(response: Response) {
     try {
@@ -615,30 +661,30 @@ export function HotelManagement({ permissions }: { permissions: string[] }) {
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap gap-2" role="tablist" aria-label="Hotel management areas">
-        {tabs
-          .filter(([, , visible]) => visible)
-          .map(([value, label]) => (
-            <button
-              key={value}
-              type="button"
-              role="tab"
-              aria-selected={tab === value}
-              onClick={() => {
-                setTab(value);
-                setOffset(0);
-                setEditor(null);
-                setError(null);
-                setNotice(null);
-              }}
-              className={`rounded-lg px-4 py-2 text-xs uppercase tracking-[0.12em] ${
-                tab === value
-                  ? "bg-[#051838] text-white"
-                  : "border border-[var(--color-border-warm)]"
-              }`}
-            >
-              {label}
-            </button>
-          ))}
+        {visibleTabs.map(([value, label]) => (
+          <button
+            key={value}
+            id={`hotel-tab-${value}`}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === value}
+            aria-controls="hotel-tabpanel"
+            onClick={() => {
+              setTab(value);
+              setOffset(0);
+              setEditor(null);
+              setError(null);
+              setNotice(null);
+            }}
+            className={`rounded-lg px-4 py-2 text-xs uppercase tracking-[0.12em] ${
+              activeTab === value
+                ? "bg-[#051838] text-white"
+                : "border border-[var(--color-border-warm)]"
+            }`}
+          >
+            {label}
+          </button>
+        ))}
       </div>
 
       {error ? (
@@ -661,9 +707,10 @@ export function HotelManagement({ permissions }: { permissions: string[] }) {
         </p>
       ) : null}
 
-      {tab === "operations" ? (
+      <div id="hotel-tabpanel" role="tabpanel" aria-labelledby={`hotel-tab-${activeTab}`}>
+      {activeTab === "operations" ? (
         <HotelOperationsPanel permissions={permissions} />
-      ) : tab === "overview" ? (
+      ) : activeTab === "overview" ? (
         loading ? (
           <div className="rounded-xl border p-8 text-sm" role="status">
             Loading hotel management data...
@@ -702,20 +749,20 @@ export function HotelManagement({ permissions }: { permissions: string[] }) {
                 setOffset(0);
               }}
               placeholder={`Search ${
-                tab === "rooms"
+                activeTab === "rooms"
                   ? "room types"
-                  : tab === "inventory"
+                  : activeTab === "inventory"
                     ? "physical rooms"
                     : "banquet halls"
               }...`}
               className="w-full rounded-lg border border-[var(--color-border-warm)] bg-white px-4 py-2 text-sm sm:max-w-sm"
             />
-            {tab === "inventory" ? (
+            {activeTab === "inventory" ? (
               <label className="sr-only" htmlFor="room-type-filter">
                 Filter physical rooms by room type
               </label>
             ) : null}
-            {tab === "inventory" ? (
+            {activeTab === "inventory" ? (
               <select
                 id="room-type-filter"
                 value={inventoryTypeFilter}
@@ -734,26 +781,32 @@ export function HotelManagement({ permissions }: { permissions: string[] }) {
               </select>
             ) : null}
             {(
-              tab === "rooms"
+              activeTab === "rooms"
                 ? canRoomCreate
-                : tab === "inventory"
+                : activeTab === "inventory"
                   ? canInventoryManage
                   : canBanquetCreate
             ) ? (
               <button
                 type="button"
-                disabled={tab === "inventory" && inventoryRoomTypes.length === 0}
+                disabled={activeTab === "inventory" && inventoryRoomTypes.length === 0}
                 onClick={() =>
-                  beginCreate(tab === "rooms" ? "room" : tab === "inventory" ? "inventory" : "hall")
+                  beginCreate(
+                    activeTab === "rooms"
+                      ? "room"
+                      : activeTab === "inventory"
+                        ? "inventory"
+                        : "hall",
+                  )
                 }
                 className="rounded-lg bg-[#051838] px-4 py-2 text-sm text-white disabled:cursor-not-allowed disabled:opacity-50"
               >
-                {tab === "inventory" && inventoryRoomTypes.length === 0
+                {activeTab === "inventory" && inventoryRoomTypes.length === 0
                   ? "Create a room type first"
                   : `Add ${
-                      tab === "rooms"
+                      activeTab === "rooms"
                         ? "room type"
-                        : tab === "inventory"
+                        : activeTab === "inventory"
                           ? "physical room"
                           : "banquet hall"
                     }`}
@@ -809,7 +862,7 @@ export function HotelManagement({ permissions }: { permissions: string[] }) {
             <div className="rounded-xl border p-8 text-sm" role="status">
               Loading records...
             </div>
-          ) : tab === "rooms" ? (
+          ) : activeTab === "rooms" ? (
             <section className="overflow-hidden rounded-xl border border-[var(--color-border-warm)]">
               <div className="overflow-x-auto">
                 <table className="w-full min-w-[900px] text-left text-sm">
@@ -893,7 +946,7 @@ export function HotelManagement({ permissions }: { permissions: string[] }) {
               </div>
               {renderPagination()}
             </section>
-          ) : tab === "inventory" ? (
+          ) : activeTab === "inventory" ? (
             <section className="overflow-hidden rounded-xl border border-[var(--color-border-warm)]">
               <div className="overflow-x-auto">
                 <table className="w-full min-w-[1000px] text-left text-sm">
@@ -1055,6 +1108,7 @@ export function HotelManagement({ permissions }: { permissions: string[] }) {
           )}
         </>
       )}
+      </div>
     </div>
   );
 }

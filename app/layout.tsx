@@ -1,27 +1,62 @@
 import type { Metadata } from "next";
+import { Cormorant_Garamond, Manrope } from "next/font/google";
 import favicon from "@/assets/fav-icon.webp";
+import { HOTEL_CONTACT } from "@/data/contact";
 import ClientExtras from "./client-extras";
 import "./../src/styles.css";
 
-const siteUrl = process.env["SITE_URL"] ?? "https://hotelpnsnakshatra.com";
+const manrope = Manrope({
+  subsets: ["latin"],
+  weight: ["400", "500", "600", "700"],
+  variable: "--font-manrope",
+  display: "swap",
+});
+
+const cormorant = Cormorant_Garamond({
+  subsets: ["latin"],
+  weight: ["400", "500", "600"],
+  variable: "--font-cormorant",
+  display: "swap",
+});
+
+const DEFAULT_SITE_URL = "https://hotelpnsnakshatra.com";
+
+function resolveSiteUrl(): string {
+  const raw = process.env["SITE_URL"]?.trim();
+  if (!raw) return DEFAULT_SITE_URL;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return parsed.toString().replace(/\/+$/u, "");
+    }
+  } catch {
+    // Fall back to canonical production origin when SITE_URL is invalid.
+  }
+  return DEFAULT_SITE_URL;
+}
+
+const siteUrl = resolveSiteUrl();
 const description =
   "Premium rooms, rooftop dining and banquet halls at Hotel PNS Nakshatra, Vellore.";
 const hotelStructuredData = {
   "@context": "https://schema.org",
   "@type": "Hotel",
-  name: "Hotel PNS Nakshatra",
+  name: HOTEL_CONTACT.name,
   description,
   url: siteUrl,
-  telephone: "+91 416 222 2222",
+  telephone: HOTEL_CONTACT.reservationsPhone,
+  email: HOTEL_CONTACT.email,
+  sameAs: [HOTEL_CONTACT.social.facebook, HOTEL_CONTACT.social.instagram],
   address: {
     "@type": "PostalAddress",
-    streetAddress: "Katpadi Road",
-    addressLocality: "Vellore",
-    addressRegion: "Tamil Nadu",
-    postalCode: "632004",
-    addressCountry: "IN",
+    streetAddress: HOTEL_CONTACT.streetAddress,
+    addressLocality: HOTEL_CONTACT.city,
+    addressRegion: HOTEL_CONTACT.region,
+    postalCode: HOTEL_CONTACT.postalCode,
+    addressCountry: HOTEL_CONTACT.countryCode,
   },
 };
+const serializedStructuredData = JSON.stringify(hotelStructuredData).replace(/</gu, "\\u003c");
 
 export const metadata: Metadata = {
   metadataBase: new URL(siteUrl),
@@ -49,11 +84,11 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="en">
+    <html lang="en" className={`${manrope.variable} ${cormorant.variable}`}>
       <body suppressHydrationWarning>
         <script
           type="application/ld+json"
-          dangerouslySetInnerHTML={{ __html: JSON.stringify(hotelStructuredData) }}
+          dangerouslySetInnerHTML={{ __html: serializedStructuredData }}
         />
         {children}
         <ClientExtras />

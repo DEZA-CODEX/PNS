@@ -96,7 +96,7 @@ async def set(
         lambda client: client.set(_key(key), value, ex=ttl),
         None,
     )
-    return result == "OK"
+    return result in ("OK", True)
 
 
 async def delete(*keys: str) -> bool:
@@ -112,14 +112,16 @@ async def delete(*keys: str) -> bool:
 
 async def invalidate_pattern(pattern: str) -> int:
     async def invalidate(client: AsyncRedis) -> int:
-        cursor = 0
+        cursor: int | str = 0
         deleted = 0
-        while True:
+        for _ in range(1000):
             cursor, keys = await client.scan(cursor, match=_key(pattern), count=100)
             if keys:
                 deleted += int(await client.delete(*keys))
-            if cursor == 0:
+            if str(cursor) == "0":
                 return deleted
+        logger.warning("Redis scan aborted after 1000 iterations for pattern %s.", _key(pattern))
+        return deleted
 
     return await _redis_call("pattern invalidation", invalidate, 0)
 
@@ -176,6 +178,11 @@ async def invalidate_image_caches(
 
 async def close_redis() -> None:
     global _redis
-    if _redis is not None:
-        await _redis.close()
-        _redis = None
+    client = _redis
+    _redis = None
+    if client is not None:
+        try:
+            await client.close()
+        except RuntimeError as exc:
+            if "event loop is closed" not in str(exc).lower():
+                raise

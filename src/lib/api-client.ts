@@ -1,6 +1,6 @@
 import { toast } from "sonner";
 
-export type ApiRequestInit = RequestInit & { timeoutMs?: number };
+export type ApiRequestInit = RequestInit & { timeoutMs?: number; silent?: boolean };
 
 export class ApiConfigurationError extends Error {
   constructor(message: string) {
@@ -19,10 +19,27 @@ function apiBaseUrl(): URL {
     );
   }
 
-  const base = new URL(
-    configured,
-    typeof window === "undefined" ? "http://localhost" : window.location.origin,
-  );
+  let base: URL;
+  if (configured.startsWith("/") && !configured.startsWith("//")) {
+    base = new URL(
+      configured,
+      typeof window === "undefined" ? "http://localhost" : window.location.origin,
+    );
+  } else if (/^https?:\/\//iu.test(configured)) {
+    try {
+      base = new URL(configured);
+    } catch {
+      throw new ApiConfigurationError("NEXT_PUBLIC_API_BASE_URL is not a valid HTTP(S) URL.");
+    }
+  } else {
+    throw new ApiConfigurationError(
+      "NEXT_PUBLIC_API_BASE_URL must start with https://, http://, or a leading /.",
+    );
+  }
+
+  if (base.protocol !== "https:" && base.protocol !== "http:") {
+    throw new ApiConfigurationError("NEXT_PUBLIC_API_BASE_URL must use http:// or https://.");
+  }
 
   base.pathname = `${API_PREFIX}/`;
   return base;
@@ -51,10 +68,23 @@ export function apiResourceUrl(url: string) {
   return apiUrl(url);
 }
 
+function shouldShowConnectivityToast(silent: boolean | undefined): boolean {
+  if (silent === true || typeof window === "undefined") return false;
+  if (silent === false) return true;
+  const pathname = window.location.pathname;
+  return pathname.startsWith("/admin") || pathname.startsWith("/convert");
+}
+
 export async function apiFetch(path: string, init: ApiRequestInit = {}) {
-  const { timeoutMs = 15_000, ...requestInit } = init;
+  const { timeoutMs = 15_000, silent, ...requestInit } = init;
   const url = apiUrl(path);
   const headers = new Headers(requestInit.headers);
+  const method = (requestInit.method ?? "GET").toUpperCase();
+  if (method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
+    if (!headers.has("X-Requested-With")) {
+      headers.set("X-Requested-With", "XMLHttpRequest");
+    }
+  }
   if (typeof FormData !== "undefined" && requestInit.body instanceof FormData) {
     headers.delete("Content-Type");
   }
@@ -69,10 +99,11 @@ export async function apiFetch(path: string, init: ApiRequestInit = {}) {
     });
   } catch (error) {
     if (error instanceof TypeError || (error instanceof Error && error.name === "TimeoutError")) {
-      const message = `Backend was not connected or did not respond while requesting ${path}.`;
-      console.error(message, error);
-      if (typeof window !== "undefined") {
-        toast.error(message, { id: "backend-not-connected" });
+      console.error(`Backend did not respond while requesting ${path}.`, error);
+      if (shouldShowConnectivityToast(silent)) {
+        toast.error("Unable to reach the server. Please check your connection and try again.", {
+          id: "backend-not-connected",
+        });
       }
     }
     throw error;

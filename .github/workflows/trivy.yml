@@ -14,9 +14,7 @@ on:
 
   workflow_dispatch:
 
-permissions:
-  contents: read
-  security-events: write
+permissions: {}
 
 jobs:
   # ============================================================
@@ -26,6 +24,9 @@ jobs:
   trivy-scan:
     name: Trivy Security Scan
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
 
     steps:
       # ----------------------------------------------------------
@@ -57,7 +58,7 @@ jobs:
           format: sarif
           output: trivy-results.sarif
 
-          # Include vulnerabilities even if no fix is available
+          # Only report vulnerabilities that have an upstream fix available
           ignore-unfixed: true
 
       # ----------------------------------------------------------
@@ -87,6 +88,8 @@ jobs:
   trivy-sbom:
     name: Generate SBOM
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
 
     steps:
       # ----------------------------------------------------------

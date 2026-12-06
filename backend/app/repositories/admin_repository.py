@@ -27,10 +27,15 @@ def _uuid_param(value: str | UUID | None) -> UUID | None:
         return None
 
 
+def escape_ilike(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def _user_row(row: dict[str, Any] | None) -> dict[str, Any] | None:
     if row is None:
         return None
     result = dict(row)
+    result.pop("password_hash", None)
     role_name = result.pop("role_name", None) or "Administrator"
     result.pop("role_id", None)
     result["role"] = {"name": role_name}
@@ -137,7 +142,11 @@ async def ensure_super_admin_user(
         if inserted is None:
             raise RuntimeError("The Super Admin account could not be linked.")
         group_result = await db.execute(
-            text("SELECT id FROM public.admin_groups WHERE name = 'Super Admins' LIMIT 1")
+            text(
+                "SELECT id FROM public.admin_groups "
+                "WHERE is_protected = true OR name = 'Super Admins' "
+                "ORDER BY is_protected DESC, created_at ASC LIMIT 1"
+            )
         )
         group = _mapping(group_result)
         if group is not None:
@@ -152,6 +161,13 @@ async def ensure_super_admin_user(
                 {"user_id": inserted["id"], "group_id": group["id"]},
             )
         return _user_row(await find_admin_by_id(db, str(inserted["id"]))) or {}
+
+    if existing["status"] != "active":
+        return _user_row(existing) or {}
+
+    was_super_admin = existing["role_name"] == "Super Admin"
+    if not was_super_admin:
+        await invalidate_admin_sessions(db, str(existing["id"]))
 
     await db.execute(
         text(
@@ -170,6 +186,25 @@ async def ensure_super_admin_user(
             "user_id": existing["id"],
         },
     )
+    group_result = await db.execute(
+        text(
+            "SELECT id FROM public.admin_groups "
+            "WHERE is_protected = true OR name = 'Super Admins' "
+            "ORDER BY is_protected DESC, created_at ASC LIMIT 1"
+        )
+    )
+    group = _mapping(group_result)
+    if group is not None:
+        await db.execute(
+            text(
+                """
+                INSERT INTO public.admin_user_groups (user_id, group_id)
+                VALUES (:user_id, :group_id)
+                ON CONFLICT (user_id, group_id) DO NOTHING
+                """
+            ),
+            {"user_id": existing["id"], "group_id": group["id"]},
+        )
     return _user_row(await find_admin_by_id(db, str(existing["id"]))) or {}
 
 
@@ -350,8 +385,11 @@ async def list_users(db: AsyncSession, search: str | None) -> list[dict[str, Any
     """
     params: dict[str, Any] = {}
     if search:
-        statement += " WHERE u.email ILIKE :search OR u.display_name ILIKE :search"
-        params["search"] = f"%{search}%"
+        statement += (
+            " WHERE u.email ILIKE :search ESCAPE '\\' "
+            "OR u.display_name ILIKE :search ESCAPE '\\'"
+        )
+        params["search"] = f"%{escape_ilike(search)}%"
     statement += " ORDER BY u.created_at DESC"
     result = await db.execute(text(statement), params)
     return [
@@ -372,8 +410,10 @@ async def list_userpage_users(
     filters = ["1 = 1"]
     params: dict[str, Any] = {"offset": offset, "limit": limit}
     if search:
-        filters.append("(u.email ILIKE :search OR u.display_name ILIKE :search)")
-        params["search"] = f"%{search}%"
+        filters.append(
+            "(u.email ILIKE :search ESCAPE '\\' OR u.display_name ILIKE :search ESCAPE '\\')"
+        )
+        params["search"] = f"%{escape_ilike(search)}%"
     if group_id:
         filters.append(
             "EXISTS (SELECT 1 FROM public.admin_user_groups ug_filter "
@@ -523,7 +563,7 @@ async def get_user_details(db: AsyncSession, user_id: str) -> dict[str, Any] | N
         {"user_id": _uuid_param(user_id)},
     )
     return {
-        "user": user,
+        "user": public_user(user),
         "memberships": [row["membership"] for row in memberships_result.mappings()],
         "directPermissions": [row["permission"] for row in direct_result.mappings()],
     }
@@ -536,7 +576,20 @@ async def list_access_levels(db: AsyncSession) -> list[str]:
     return [row["name"] for row in result.mappings()]
 
 
-async def count_active_super_admin_users(db: AsyncSession) -> int:
+async def count_active_super_admin_users(db: AsyncSession, *, lock: bool = False) -> int:
+    if lock:
+        result = await db.execute(
+            text(
+                """
+                SELECT u.id
+                  FROM public.admin_users AS u
+                  JOIN public.admin_roles AS r ON r.id = u.role_id
+                 WHERE u.status = 'active' AND r.name = 'Super Admin'
+                   FOR UPDATE OF u
+                """
+            )
+        )
+        return len(result.fetchall())
     result = await db.execute(
         text(
             """
@@ -548,6 +601,22 @@ async def count_active_super_admin_users(db: AsyncSession) -> int:
         )
     )
     return int(_mapping(result)["total"])
+
+
+async def update_super_admin_password_by_email(
+    db: AsyncSession, email: str, password_hash: str
+) -> None:
+    await db.execute(
+        text(
+            """
+            UPDATE public.super_admins
+               SET password_hash = :password_hash,
+                   updated_at = now()
+             WHERE lower(email) = :email
+            """
+        ),
+        {"email": email.strip().lower(), "password_hash": password_hash},
+    )
 
 
 async def update_admin_user(
@@ -570,7 +639,8 @@ async def update_admin_user(
     )
     if result.rowcount == 0:
         return None
-    return _user_row(await find_admin_by_id(db, user_id))
+    updated = _user_row(await find_admin_by_id(db, user_id))
+    return public_user(updated) if updated is not None else None
 
 
 async def update_super_admin_login(db: AsyncSession, super_admin_id: str) -> None:
@@ -692,6 +762,9 @@ async def get_assignable_groups(
 
 
 async def get_group(db: AsyncSession, group_id: str) -> dict[str, Any] | None:
+    parsed = _uuid_param(group_id)
+    if parsed is None:
+        return None
     result = await db.execute(
         text(
             """
@@ -699,9 +772,12 @@ async def get_group(db: AsyncSession, group_id: str) -> dict[str, Any] | None:
               FROM public.admin_groups WHERE id = :group_id LIMIT 1
             """
         ),
-        {"group_id": _uuid_param(group_id)},
+        {"group_id": parsed},
     )
-    return _mapping(result)
+    row = _mapping(result)
+    if row is not None and row.get("id") is not None:
+        row["id"] = str(row["id"])
+    return row
 
 
 async def update_group(

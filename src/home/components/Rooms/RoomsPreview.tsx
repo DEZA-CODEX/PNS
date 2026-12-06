@@ -2,8 +2,10 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { PointerEvent } from "react";
+import Link from "next/link";
 import type { BookingDetails } from "@/home/components/Booking/BookingWidget";
 import { apiFetch } from "@/lib/api-client";
+import { safePublicImageUrl } from "@/lib/utils";
 import type { PublicRoomType } from "../../../../hotel_management/frontend/types/public";
 
 type RoomsPreviewProps = {
@@ -30,18 +32,27 @@ function RoomPanel({
   onSelect: () => void;
   onBook?: RoomsPreviewProps["onBook"];
 }) {
+  const safeImages = useMemo(
+    () =>
+      room.images.flatMap((image) => {
+        const url = safePublicImageUrl(image.url);
+        return url ? [{ ...image, url }] : [];
+      }),
+    [room.images],
+  );
   const [activeImageIndex, setActiveImageIndex] = useState(0);
-  const imageIds = room.images.map((image) => image.id).join("|");
+  const imageIds = safeImages.map((image) => image.id).join("|");
+  const safeImageIndex = safeImages.length > 0 ? activeImageIndex % safeImages.length : 0;
 
   useEffect(() => {
-    if (room.images.length < 2 || window.matchMedia("(prefers-reduced-motion: reduce)").matches)
+    if (safeImages.length < 2 || window.matchMedia("(prefers-reduced-motion: reduce)").matches)
       return;
     const timer = window.setInterval(
-      () => setActiveImageIndex((current) => (current + 1) % room.images.length),
+      () => setActiveImageIndex((current) => (current + 1) % safeImages.length),
       6000,
     );
     return () => window.clearInterval(timer);
-  }, [imageIds, room.images.length]);
+  }, [imageIds, safeImages.length]);
 
   return (
     <article
@@ -49,7 +60,6 @@ function RoomPanel({
       data-active={active}
       data-room-type={room.slug}
       data-home-reveal
-      onMouseEnter={onSelect}
       onPointerMove={(event) => setPanelTilt(event.currentTarget, event)}
       onPointerLeave={(event) => {
         event.currentTarget.style.setProperty("--panel-rotate-x", "0deg");
@@ -59,24 +69,23 @@ function RoomPanel({
       <button
         type="button"
         onClick={onSelect}
-        onFocus={onSelect}
         aria-label={`Show ${room.name}`}
         aria-pressed={active}
         className="absolute inset-0 z-10 cursor-pointer"
       />
-      {room.images.length ? (
-        room.images.map((image, index) => (
+      {safeImages.length ? (
+        safeImages.map((image, index) => (
           <img
             key={image.id}
             src={image.url}
             alt={image.altText}
-            loading={active && index === activeImageIndex ? "eager" : "lazy"}
-            fetchPriority={active && index === activeImageIndex ? "high" : "auto"}
+            loading={active && index === safeImageIndex ? "eager" : "lazy"}
+            fetchPriority={active && index === safeImageIndex ? "high" : "auto"}
             width="1200"
             height="800"
-            aria-hidden={index !== activeImageIndex}
+            aria-hidden={index !== safeImageIndex}
             className={`absolute inset-0 size-full object-cover object-center transition-[opacity,transform] duration-[1200ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
-              index === activeImageIndex ? "opacity-100" : "opacity-0"
+              index === safeImageIndex ? "opacity-100" : "opacity-0"
             }`}
           />
         ))
@@ -114,12 +123,12 @@ function RoomPanel({
             ) : null}
           </div>
           <div className="pointer-events-auto mt-5 flex flex-wrap items-center gap-4">
-            <a
+            <Link
               href={`/rooms#room-${room.slug}`}
               className="editorial-panel-button luxury-button-ghost px-4 py-2"
             >
               Room details
-            </a>
+            </Link>
             {onBook ? (
               <button
                 type="button"
@@ -145,14 +154,17 @@ export function RoomsPreview({ onBook }: RoomsPreviewProps) {
 
   useEffect(() => {
     const controller = new AbortController();
-    void apiFetch("/hotel/public/rooms", { signal: controller.signal })
+    void apiFetch("/hotel/public/rooms", { signal: controller.signal, silent: true })
       .then(async (response) => {
         const payload = (await response.json().catch(() => ({}))) as {
           detail?: string;
+          error?: { message?: string };
           rooms?: PublicRoomType[];
         };
         if (!response.ok) {
-          throw new Error(payload.detail ?? "Room types could not be loaded.");
+          throw new Error(
+            payload.detail ?? payload.error?.message ?? "Room types could not be loaded.",
+          );
         }
         setRooms(payload.rooms ?? []);
       })
@@ -199,12 +211,12 @@ export function RoomsPreview({ onBook }: RoomsPreviewProps) {
         ) : error ? (
           <p
             role="alert"
-            className="mt-12 rounded-lg border border-red-300/40 p-6 text-sm text-red-100"
+            className="mt-12 rounded-lg border border-red-700/35 bg-red-50/75 p-6 text-sm text-red-900"
           >
             {error}{" "}
-            <a href="/rooms#rooms" className="underline underline-offset-4">
+            <Link href="/rooms#rooms" className="font-semibold underline underline-offset-4">
               View Rooms
-            </a>
+            </Link>
           </p>
         ) : rooms.length === 0 ? (
           <p className="mt-12 rounded-lg border border-gold/40 p-6 text-sm text-cream">

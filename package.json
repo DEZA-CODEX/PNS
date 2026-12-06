@@ -15,6 +15,7 @@
     "migrate:image-files": "cd backend && python -m app.cli migrate-image-files",
     "test:image-management": "cd backend && python -m pytest -q tests/test_api.py -k image",
     "test:backend": "cd backend && python -m pytest -q",
+    "test:frontend": "node --test tests/api-client.test.ts",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "format": "prettier --write ."
@@ -22,7 +23,8 @@
   "overrides": {
     "@typescript-eslint/typescript-estree": {
       "minimatch": "11.0.1"
-    }
+    },
+    "cross-spawn": "^7.1.2"
   },
   "dependencies": {
     "@hookform/resolvers": "^5.2.2",

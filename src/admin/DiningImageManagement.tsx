@@ -31,20 +31,30 @@ const filters: { id: ImageFilter; label: string }[] = [
 
 const countDestinations: DiningDisplayDestination[] = ["diningPage", "diningHero"];
 
-export function DiningImageManagement() {
+export function DiningImageManagement({ permissions = [] }: { permissions?: string[] }) {
+  const canUpload = permissions.length === 0 || permissions.includes("dining_images.upload");
+  const canAddUrl = permissions.length === 0 || permissions.includes("dining_images.add_url");
+  const canDelete = permissions.length === 0 || permissions.includes("dining_images.delete");
+  const canEditSelections = canUpload || canAddUrl;
   const { images, warnings, error: loadError, displayCounts } = useDiningImageLibrary();
   const [diningType, setDiningType] = useState<DiningType>("vrindavan");
   const [filter, setFilter] = useState<ImageFilter>("all");
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [failedImages, setFailedImages] = useState<Set<string>>(() => new Set());
+  const [orderDrafts, setOrderDrafts] = useState<Record<string, string>>({});
+  const imageKey = images.map((item) => item.id).join("|");
+  const [failedState, setFailedState] = useState<{ key: string; ids: string[] }>({
+    key: "",
+    ids: [],
+  });
+  const failedImages = new Set(failedState.key === imageKey ? failedState.ids : []);
 
   const categoryImages = images.filter((image) => image.diningType === diningType);
   const counts = getDiningImageCounts(images, diningType);
   const visibleImages =
     filter === "all" ? categoryImages : categoryImages.filter((image) => image.selections[filter]);
-  const displayedError = loadError ?? error;
+  const displayedError = error ?? loadError;
 
   const save = async (operation: () => Promise<unknown>, successMessage: string) => {
     setSaving(true);
@@ -188,6 +198,9 @@ export function DiningImageManagement() {
         collection="dining"
         category={diningType}
         categoryLabel={DINING_TYPE_LABELS[diningType]}
+        canUpload={canUpload}
+        canAddUrl={canAddUrl}
+        canDelete={canDelete}
       />
 
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -222,10 +235,18 @@ export function DiningImageManagement() {
         </p>
       ) : null}
       {warnings
-        .filter(
-          (warning) =>
-            warning.includes(`/${diningType}/`) || warning.includes(DINING_TYPE_LABELS[diningType]),
-        )
+        .filter((warning) => {
+          const mentionsOtherCategory = DINING_TYPES.some(
+            (other) =>
+              other !== diningType &&
+              (warning.includes(`/${other}/`) || warning.includes(DINING_TYPE_LABELS[other])),
+          );
+          return (
+            !mentionsOtherCategory ||
+            warning.includes(`/${diningType}/`) ||
+            warning.includes(DINING_TYPE_LABELS[diningType])
+          );
+        })
         .map((warning) => (
           <p
             key={warning}
@@ -242,8 +263,8 @@ export function DiningImageManagement() {
             No {DINING_TYPE_LABELS[diningType]} dining images found
           </h3>
           <p className="mt-2 text-sm text-[#46536b]">
-            Add a supported image to <code>src/assets/dining/{diningType}/</code> and rebuild the
-            site.
+            Upload an image or add a public image URL above to display{" "}
+            {DINING_TYPE_LABELS[diningType]} imagery on the website.
           </p>
         </div>
       ) : visibleImages.length === 0 ? (
@@ -270,7 +291,12 @@ export function DiningImageManagement() {
                     width="1200"
                     height="900"
                     onError={() => {
-                      setFailedImages((current) => new Set(current).add(image.id));
+                      setFailedState((current) => {
+                        const ids = current.key === imageKey ? current.ids : [];
+                        return ids.includes(image.id)
+                          ? current
+                          : { key: imageKey, ids: [...ids, image.id] };
+                      });
                       diningImageRepository.reportUnavailable(image.id);
                     }}
                     className="size-full object-cover"
@@ -284,7 +310,10 @@ export function DiningImageManagement() {
                   </p>
                   <h3 className="mt-1 break-all font-semibold text-[#051838]">{image.filename}</h3>
                 </div>
-                <fieldset className="space-y-3" disabled={saving || failedImages.has(image.id)}>
+                <fieldset
+                  className="space-y-3"
+                  disabled={!canEditSelections || saving || failedImages.has(image.id)}
+                >
                   <legend className="sr-only">Display destinations for {image.filename}</legend>
                   {DINING_IMAGE_DESTINATIONS.map((destination) => {
                     const selectedInDestination = counts[destination];
@@ -333,19 +362,35 @@ export function DiningImageManagement() {
                   <input
                     type="number"
                     min="0"
-                    defaultValue={image.displayOrder}
-                    disabled={saving || failedImages.has(image.id)}
+                    step="1"
+                    value={orderDrafts[image.id] ?? String(image.displayOrder)}
+                    disabled={!canEditSelections || saving || failedImages.has(image.id)}
                     aria-label={`Display order for ${image.filename}`}
+                    onChange={(event) => {
+                      const nextValue = event.currentTarget.value;
+                      setOrderDrafts((current) => ({ ...current, [image.id]: nextValue }));
+                    }}
                     onBlur={(event) => {
-                      const displayOrder = Number(event.currentTarget.value);
+                      const raw = event.currentTarget.value.trim();
+                      setOrderDrafts((current) => {
+                        const next = { ...current };
+                        delete next[image.id];
+                        return next;
+                      });
+                      if (!raw) return;
+                      const displayOrder = Number(raw);
+                      if (!Number.isInteger(displayOrder) || displayOrder < 0) {
+                        setError("Display order must be a non-negative whole number.");
+                        return;
+                      }
                       if (displayOrder !== image.displayOrder) {
                         void save(
                           () => diningImageRepository.updateDisplayOrder(image.id, displayOrder),
-                          "Display order saved in this browser.",
+                          "Display order saved to the image record.",
                         );
                       }
                     }}
-                    className="w-20 rounded border border-[var(--color-border-warm)] bg-white px-2 py-1"
+                    className="w-20 rounded border border-[var(--color-border-warm)] bg-white px-2 py-1 disabled:opacity-50"
                   />
                   <span className="text-xs text-[#46536b]">Lower numbers appear first</span>
                 </label>

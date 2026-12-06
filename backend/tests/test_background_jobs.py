@@ -85,9 +85,9 @@ def test_worker_database_url_preserves_tls_query_parameters() -> None:
     )
     assert (
         _sync_database_url(
-            "postgresql+asyncpg://worker:secret@db.example.test/postgres?ssl=require"
+            "postgresql+asyncpg://worker:secret@db.example.test/postgres?ssl=require&pgbouncer=true"
         )
-        == "postgresql+psycopg://worker:secret@db.example.test/postgres?ssl=require"
+        == "postgresql+psycopg://worker:secret@db.example.test/postgres?sslmode=require"
     )
 
 
@@ -299,7 +299,7 @@ def test_admin_job_is_committed_before_publication_and_correlated(
         async def execute(self, statement, params=None):
             query = str(statement)
             self.statements.append(query)
-            if query.lstrip().startswith("INSERT INTO"):
+            if "INSERT INTO public.background_jobs" in query:
                 job_record["id"] = str(params["id"])
                 job_record["task_id"] = params["task_id"]
             return FakeResult(is_job="SELECT id, task_id" in query)

@@ -5,6 +5,8 @@ export type PublicRoomRatePlan = {
   basePrice: number | string;
   currency: string;
   taxPercent: number | string;
+  checkInTime?: string;
+  checkOutTime?: string;
 };
 
 export type PublicRoomType = {
