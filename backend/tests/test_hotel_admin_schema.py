@@ -10,6 +10,7 @@ from app.main import fastapi_app
 from hotel_management.backend.api.hotel import router as hotel_router
 from hotel_management.backend.schemas.hotel import (
     BanquetHallPayload,
+    HotelImageURLPayload,
     PhysicalRoomPayload,
     RoomTypePayload,
 )
@@ -76,3 +77,36 @@ def test_hotel_admin_endpoints_are_registered() -> None:
     assert "/api/v1/hotel/admin/physical-rooms/{room_id}" in app_paths
     assert "/api/v1/hotel/admin/physical-rooms/{room_id}/archive" in app_paths
     assert "/api/v1/hotel/admin/banquet-halls" in app_paths
+    assert app_paths["/api/v1/hotel/admin/room-types/{room_type_id}/images/upload"]["post"]
+    assert app_paths["/api/v1/hotel/admin/room-types/{room_type_id}/images/url"]["post"]
+    assert app_paths["/api/v1/hotel/admin/room-images/{image_id}"]["patch"]
+    assert app_paths["/api/v1/hotel/admin/banquet-halls/{hall_id}/images/upload"]["post"]
+    assert app_paths["/api/v1/hotel/admin/banquet-images/{image_id}"]["delete"]
+
+
+def test_hotel_image_url_requires_http_or_https() -> None:
+    with pytest.raises(ValidationError):
+        HotelImageURLPayload(image_url="javascript:alert(1)")
+    payload = HotelImageURLPayload(image_url="https://images.example.test/hall.webp")
+    assert str(payload.image_url).startswith("https://")
+
+
+def test_hotel_image_mutations_require_image_permissions() -> None:
+    expected = {
+        "/hotel/admin/room-types/{room_type_id}/images/upload": "rooms.images.manage",
+        "/hotel/admin/room-types/{room_type_id}/images/url": "rooms.images.manage",
+        "/hotel/admin/room-images/{image_id}": "rooms.images.manage",
+        "/hotel/admin/banquet-halls/{hall_id}/images/upload": "banquet.images.manage",
+        "/hotel/admin/banquet-halls/{hall_id}/images/url": "banquet.images.manage",
+        "/hotel/admin/banquet-images/{image_id}": "banquet.images.manage",
+    }
+
+    for path, permission in expected.items():
+        route = next(route for route in hotel_router.routes if route.path == path)
+        permission_dependencies = [
+            dependency
+            for dependency in route.dependant.dependencies
+            if dependency.call.__qualname__ == "require_permission.<locals>.dependency"
+        ]
+        assert permission_dependencies
+        assert permission_dependencies[0].call.__closure__[0].cell_contents == permission

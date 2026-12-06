@@ -20,6 +20,7 @@ import { LocationPreview } from "@/home/components/Location/LocationPreview";
 
 export function Home({ contactOpen = false }: { contactOpen?: boolean }) {
   const [booking, setBooking] = useState(false);
+  const [initialRoomId, setInitialRoomId] = useState<string | undefined>();
   const [contact, setContact] = useState(contactOpen);
   const [bookingDetails, setBookingDetails] = useState<BookingDetails>({
     roomTypes: [],
@@ -32,8 +33,9 @@ export function Home({ contactOpen = false }: { contactOpen?: boolean }) {
     travelingWithPets: false,
   });
   const root = useRef<HTMLElement>(null);
-  const openBooking = useCallback((details?: BookingDetails) => {
+  const openBooking = useCallback((details?: BookingDetails, roomId?: string) => {
     if (details) setBookingDetails(details);
+    setInitialRoomId(roomId);
     setBooking(true);
   }, []);
   useEffect(() => {
@@ -67,7 +69,12 @@ export function Home({ contactOpen = false }: { contactOpen?: boolean }) {
         <LocationPreview />
         <Footer onBook={openBooking} />
       </main>
-      <BookingPanel open={booking} details={bookingDetails} onClose={() => setBooking(false)} />
+      <BookingPanel
+        open={booking}
+        details={bookingDetails}
+        initialRoomId={initialRoomId}
+        onClose={() => setBooking(false)}
+      />
       <ContactPanel open={contact} onClose={() => setContact(false)} />
     </>
   );

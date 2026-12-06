@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { apiFetch } from "@/lib/api-client";
+import { HotelOperationsPanel } from "./HotelOperationsPanel";
 
 type RoomType = {
   id: string;
@@ -51,7 +52,7 @@ type BanquetHall = {
   is_public: boolean;
 };
 
-type Tab = "overview" | "rooms" | "inventory" | "banquets";
+type Tab = "overview" | "rooms" | "inventory" | "banquets" | "operations";
 type RecordForm = Record<string, string | number | boolean>;
 type Paginated<T> = { items: T[]; total: number };
 
@@ -410,6 +411,7 @@ export function HotelManagement({ permissions }: { permissions: string[] }) {
         ["rooms", "Room Management", canRoomRead],
         ["inventory", "Physical Rooms", canRoomRead],
         ["banquets", "Banquet Management", canBanquetRead],
+        ["operations", "Hotel Operations", canRoomRead || canBanquetRead],
       ] as const,
     [canBanquetRead, canRoomRead],
   );
@@ -659,7 +661,9 @@ export function HotelManagement({ permissions }: { permissions: string[] }) {
         </p>
       ) : null}
 
-      {tab === "overview" ? (
+      {tab === "operations" ? (
+        <HotelOperationsPanel permissions={permissions} />
+      ) : tab === "overview" ? (
         loading ? (
           <div className="rounded-xl border p-8 text-sm" role="status">
             Loading hotel management data...

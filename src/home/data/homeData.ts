@@ -1,4 +1,4 @@
-import { dining, eventHalls, nearby, rooms } from "@/data/hotel";
+import { dining, eventHalls, nearby } from "@/data/hotel";
 import heroHotel from "@/assets/hero-bg/hero-hotel.jpg";
 import eventsBanquet from "@/assets/events-banquet.jpg";
 
@@ -11,7 +11,6 @@ export const hotel = {
   heroImage: heroHotel.src,
 };
 
-export const featuredRooms = rooms;
 export const diningExperiences = dining;
 export const celebrationSpaces = eventHalls;
 export const nearbyPlaces = nearby;

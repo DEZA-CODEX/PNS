@@ -41,7 +41,11 @@ validate_broker_url(settings.redis_url, settings.app_env)
 celery_app = Celery(
     "pns",
     broker=settings.redis_url or "redis://localhost:6379/0",
-    include=["app.tasks.jobs", "app.tasks.converter_tasks"],
+    include=[
+        "app.tasks.jobs",
+        "app.tasks.converter_tasks",
+        "hotel_management.backend.tasks",
+    ],
 )
 celery_app.conf.update(
     accept_content=["json"],
@@ -67,6 +71,7 @@ celery_app.conf.update(
         "pns.tasks.celery_connectivity_test": {"queue": "pns-maintenance"},
         "pns.tasks.convert_image_batch": {"queue": "pns-converter"},
         "pns.tasks.cleanup_converter_batches": {"queue": "pns-maintenance"},
+        "pns.tasks.expire_hotel_booking_holds": {"queue": "pns-maintenance"},
     },
     worker_prefetch_multiplier=1,
     worker_max_tasks_per_child=500,
@@ -113,6 +118,10 @@ celery_app.conf.update(
         "cleanup-expired-converter-batches": {
             "task": "pns.tasks.cleanup_converter_batches",
             "schedule": settings.converter_cleanup_interval_seconds,
+        },
+        "expire-hotel-booking-holds": {
+            "task": "pns.tasks.expire_hotel_booking_holds",
+            "schedule": 60.0,
         },
     },
 )

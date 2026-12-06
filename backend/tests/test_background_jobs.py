@@ -18,9 +18,12 @@ from app.core.admin_types import AdminContext
 from app.core.config import Settings
 from app.services import worker_database
 from app.services.worker_database import _sync_database_url
+from app.tasks.converter_tasks import cleanup_converter_batches, convert_image_batch
+from hotel_management.backend.tasks import expire_hotel_booking_holds
 from app.tasks.jobs import (
     _invalidate_cached_image_keys,
     celery_connectivity_test,
+    cleanup_background_jobs,
     dispatch_pending_jobs,
     invalidate_image_cache,
 )
@@ -38,14 +41,19 @@ def test_celery_uses_json_and_separate_maintenance_queue() -> None:
     assert celery_app.conf.task_default_queue == "pns-default"
     assert celery_app.conf.broker_transport_options["global_keyprefix"] == "pns:celery:"
     assert "pns-maintenance" in {queue.name for queue in celery_app.conf.task_queues}
-    assert len(celery_app.conf.beat_schedule) == 3
+    assert "expire-hotel-booking-holds" in celery_app.conf.beat_schedule
+    assert expire_hotel_booking_holds.name == "pns.tasks.expire_hotel_booking_holds"
     assert {
-        "pns.tasks.cleanup_background_jobs",
-        "pns.tasks.dispatch_pending_jobs",
-        "pns.tasks.invalidate_image_cache",
-        "pns.tasks.celery_connectivity_test",
-        "pns.tasks.convert_image_batch",
-        "pns.tasks.cleanup_converter_batches",
+        task.name
+        for task in (
+            cleanup_background_jobs,
+            dispatch_pending_jobs,
+            invalidate_image_cache,
+            celery_connectivity_test,
+            convert_image_batch,
+            cleanup_converter_batches,
+            expire_hotel_booking_holds,
+        )
     }.issubset(celery_app.tasks)
     assert (
         celery_app.conf.task_routes["pns.tasks.celery_connectivity_test"]["queue"]

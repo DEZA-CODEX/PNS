@@ -5,7 +5,7 @@ from decimal import Decimal
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class StrictPayload(BaseModel):
@@ -158,6 +158,83 @@ class RoomReservationPayload(StrictPayload):
         if self.adults + self.children < 1:
             raise ValueError("At least one guest is required.")
         return self
+
+
+class RoomBlockPayload(StrictPayload):
+    room_id: UUID
+    start_at: datetime
+    end_at: datetime
+    reason: str = Field(min_length=2, max_length=500)
+
+    @model_validator(mode="after")
+    def validate_interval(self) -> RoomBlockPayload:
+        if self.start_at.tzinfo is None or self.end_at.tzinfo is None:
+            raise ValueError("Block times must include a timezone.")
+        if self.end_at <= self.start_at:
+            raise ValueError("The block end must be later than its start.")
+        return self
+
+
+class BanquetBlockPayload(StrictPayload):
+    hall_id: UUID
+    start_at: datetime
+    end_at: datetime
+    reason: str = Field(min_length=2, max_length=500)
+
+    @model_validator(mode="after")
+    def validate_interval(self) -> BanquetBlockPayload:
+        if self.start_at.tzinfo is None or self.end_at.tzinfo is None:
+            raise ValueError("Block times must include a timezone.")
+        if self.end_at <= self.start_at:
+            raise ValueError("The block end must be later than its start.")
+        return self
+
+
+class ReservationStatusPayload(StrictPayload):
+    status: Literal[
+        "confirmed",
+        "cancelled",
+        "checked_in",
+        "checked_out",
+        "completed",
+        "expired",
+    ]
+
+
+class RoomQuotePayload(StrictPayload):
+    room_type_id: UUID
+    rate_plan_id: UUID
+    check_in_at: datetime
+    check_out_at: datetime
+    adults: int = Field(ge=0, le=40)
+    children: int = Field(default=0, ge=0, le=40)
+    rooms: int = Field(default=1, ge=1, le=20)
+    meal_plan: str = Field(default="room_only", min_length=1, max_length=50)
+
+    @model_validator(mode="after")
+    def validate_stay(self) -> RoomQuotePayload:
+        if self.check_in_at.tzinfo is None or self.check_out_at.tzinfo is None:
+            raise ValueError("Check-in and check-out must include a timezone.")
+        if self.check_out_at <= self.check_in_at:
+            raise ValueError("Check-out must be later than check-in.")
+        if self.adults + self.children < 1:
+            raise ValueError("At least one guest is required.")
+        return self
+
+
+class HotelImageURLPayload(StrictPayload):
+    image_url: AnyHttpUrl
+    image_category: Literal["gallery", "reference"] = "gallery"
+    alt_text: str = Field(default="", max_length=500)
+    display_order: int = Field(default=0, ge=0, le=10000)
+    is_primary: bool = False
+
+
+class HotelImagePatch(StrictPayload):
+    image_category: Literal["gallery", "reference"] | None = None
+    alt_text: str | None = Field(default=None, max_length=500)
+    display_order: int | None = Field(default=None, ge=0, le=10000)
+    is_primary: bool | None = None
 
 
 class BanquetHallPayload(StrictPayload):
