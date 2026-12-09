@@ -5,7 +5,7 @@ services:
     plan: starter
     rootDir: backend
     buildCommand: pip install -r requirements.txt
-    startCommand: celery -A app.celery_app:celery_app worker --loglevel=INFO --concurrency=1 --queues=pns-default,pns-maintenance
+    startCommand: celery -A app.celery_app:celery_app worker --loglevel=INFO --concurrency=1 --queues=pns-default,pns-maintenance,pns-converter
     envVars:
       - key: PYTHON_VERSION
         value: 3.12.8
@@ -27,6 +27,16 @@ services:
         value: "15"
       - key: PNS_BACKGROUND_JOB_RETENTION_DAYS
         value: "30"
+      - key: PNS_CONVERTER_MAX_FILE_BYTES
+        value: "6291456"
+      - key: PNS_CONVERTER_MAX_REQUEST_BYTES
+        value: "67108864"
+      - key: PNS_CONVERTER_MAX_BATCH_MEMORY_BYTES
+        value: "50331648"
+      - key: PNS_CONVERTER_MAX_ACTIVE_BATCHES
+        value: "4"
+      - key: PNS_CONVERTER_BATCH_TTL_SECONDS
+        value: "7200"
 
   - type: worker
     name: pns-celery-beat

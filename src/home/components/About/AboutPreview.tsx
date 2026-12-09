@@ -1,3 +1,4 @@
+import Link from "next/link";
 import heroHotel from "@/assets/hero-bg/hero-hotel.jpg";
 import { hotel } from "@/home/data/homeData";
 export function AboutPreview() {
@@ -8,7 +9,7 @@ export function AboutPreview() {
     >
       <div data-home-reveal className="lg:row-start-1 lg:self-center">
         <h2 className="font-display text-left text-[clamp(2.6rem,6vw,5.5rem)] leading-none text-cream">
-         A Considered stay in<span className="italic text-gold">Vellore.</span>
+          A considered stay in <span className="italic text-gold">Vellore.</span>
         </h2>
       </div>
       <div data-home-reveal className="min-w-0 lg:col-start-2 lg:row-start-1">
@@ -26,9 +27,9 @@ export function AboutPreview() {
           {hotel.description} Every detail is designed to make arrival feel easy and the time after
           it feel entirely your own.
         </p>
-        <a href="#about" className="text-link mt-8">
+        <Link href="/about-us" className="text-link mt-8">
           Explore our story
-        </a>
+        </Link>
       </div>
     </section>
   );

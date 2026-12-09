@@ -1,17 +1,17 @@
-import { dining, eventHalls, nearby, rooms } from "@/data/hotel";
+import { HOTEL_CONTACT } from "@/data/contact";
+import { dining, eventHalls, nearby } from "@/data/hotel";
 import heroHotel from "@/assets/hero-bg/hero-hotel.jpg";
 import eventsBanquet from "@/assets/events-banquet.jpg";
 
 export const hotel = {
-  name: "PNS Nakshatra",
+  name: HOTEL_CONTACT.shortName,
   place: "Vellore, Tamil Nadu",
   description:
     "A contemporary stay in the heart of Vellore, with rooms, dining, lounge and celebration spaces under one roof.",
-  address: "Katpadi Road, Vellore 632004",
+  address: HOTEL_CONTACT.fullAddress,
   heroImage: heroHotel.src,
 };
 
-export const featuredRooms = rooms;
 export const diningExperiences = dining;
 export const celebrationSpaces = eventHalls;
 export const nearbyPlaces = nearby;

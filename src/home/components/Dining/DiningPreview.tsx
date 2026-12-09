@@ -1,7 +1,9 @@
 import { useMemo, useRef, useState } from "react";
 import type { PointerEvent } from "react";
+import Link from "next/link";
 import { dining } from "@/data/hotel";
 import { useDiningImageLibrary } from "@/hooks/useDiningImages";
+import { safePublicImageUrl } from "@/lib/utils";
 import { diningImageRepository, getSelectedDiningImages } from "@/services/roomImageRepository";
 import type { DiningType } from "@/types/roomImages";
 
@@ -9,6 +11,12 @@ const diningTypeByCard: Record<string, DiningType> = {
   cloud9: "cloud9",
   vrindavan: "vrindavan",
   clinq: "clinq",
+};
+
+const diningFallbackImages: Record<string, string> = {
+  vrindavan: "/asset-images/dining/vrindavan/Screenshot%202026-10-15%20183710.webp",
+  cloud9: "/asset-images/dining/cloud9/Screenshot%202026-10-15%20184825.webp",
+  clinq: "/asset-images/dining/clinq/Screenshot%202026-10-15%20183436.webp",
 };
 
 function setPanelTilt(element: HTMLElement, event: PointerEvent<HTMLElement>) {
@@ -69,10 +77,12 @@ export function DiningPreview() {
               "homepage",
               diningTypeByCard[item.id],
             )[0];
+            const imageUrl = safePublicImageUrl(image?.url) ?? diningFallbackImages[item.id];
+            const imageAlt = image?.altText ?? `${item.name} at Hotel PNS Nakshatra`;
             return (
               <article
                 key={item.id}
-                className={`editorial-carousel-item group relative min-h-[22rem] overflow-hidden border border-gold/40 ${
+                className={`editorial-carousel-item group relative min-h-[22rem] overflow-hidden border border-gold/40 bg-ink ${
                   active
                     ? "editorial-carousel-item-active md:col-span-8 md:row-span-2"
                     : "md:col-span-4"
@@ -84,28 +94,25 @@ export function DiningPreview() {
                   event.currentTarget.style.setProperty("--panel-rotate-x", "0deg");
                   event.currentTarget.style.setProperty("--panel-rotate-y", "0deg");
                 }}
-                onMouseEnter={() => setActiveIndex(originalIndex)}
               >
                 <button
                   type="button"
                   onClick={() => setActiveIndex(originalIndex)}
-                  onFocus={() => setActiveIndex(originalIndex)}
                   className="absolute inset-0 z-10 cursor-pointer"
                   aria-label={`Show ${item.name}`}
                   aria-pressed={active}
                 />
-                {image ? (
+                {imageUrl ? (
                   <img
-                    src={image.url}
-                    alt={image.altText}
+                    src={imageUrl}
+                    alt={imageAlt}
                     loading="lazy"
                     width="1400"
                     height="900"
                     onError={() => {
-                      if (process.env.NODE_ENV === "development") {
-                        console.error(`Dining image ${image.id} failed to load: ${image.url}`);
+                      if (image) {
+                        diningImageRepository.reportUnavailable(image.id);
                       }
-                      diningImageRepository.reportUnavailable(image.id);
                     }}
                     className="size-full min-h-[22rem] object-cover transition-transform duration-[1200ms] ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:scale-[1.04] md:min-h-0"
                   />
@@ -160,9 +167,9 @@ export function DiningPreview() {
             ))}
           </div>
         </div>
-        <a href="#dine" className="text-link mt-10">
+        <Link href="/dining" className="text-link mt-10">
           Explore dining
-        </a>
+        </Link>
       </div>
     </section>
   );

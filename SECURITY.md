@@ -1,21 +1,11 @@
 # Security Policy
 
-## Supported Versions
-
-Use this section to tell people about which versions of your project are
-currently being supported with security updates.
-
-| Version | Supported          |
-| ------- | ------------------ |
-| 5.1.x   | :white_check_mark: |
-| 5.0.x   | :x:                |
-| 4.0.x   | :white_check_mark: |
-| < 4.0   | :x:                |
-
 ## Reporting a Vulnerability
 
-Use this section to tell people how to report a vulnerability.
+If you discover a security vulnerability in the Hotel PNS Nakshatra web application or API, please report it privately to **fo@hotelpnsnakshatra.com** with a clear description of the issue and steps to reproduce.
 
-Tell them where to go, how often they can expect to get an update on a
-reported vulnerability, what to expect if the vulnerability is accepted or
-declined, etc.
+Please do not disclose unpatched vulnerabilities publicly before they are acknowledged and remediated.
+
+## Scope & Supported Branches
+
+Only the current default production deployment branch receives security updates.

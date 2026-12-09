@@ -364,14 +364,43 @@ async def run_backend_checks(
         )
 
     if selected("API routing"):
-        app_routes = getattr(application, "routes", [])
-        active_path = (
-            application if isinstance(application, str) else getattr(application, "path", "")
-        )
-        has_api_routes = any(
-            getattr(route, "path", "").startswith("/api/v1/")
-            for route in app_routes
-        ) or active_path.startswith("/api/v1/")
+        app_target: object = application
+        app_routes: list[object] = []
+        for _ in range(10):
+            candidate_routes = getattr(app_target, "routes", None)
+            if candidate_routes:
+                app_routes = list(candidate_routes)
+                break
+            next_app = getattr(app_target, "app", None)
+            if next_app is None or next_app is app_target:
+                break
+            app_target = next_app
+
+        def _collect_paths(routes: list[object], prefix: str = "") -> list[str]:
+            paths: list[str] = []
+            for route in routes:
+                include_ctx = getattr(route, "include_context", None)
+                orig_router = getattr(route, "original_router", None)
+                if orig_router is not None:
+                    sub_prefix = str(getattr(include_ctx, "prefix", "") or "")
+                    paths.extend(
+                        _collect_paths(
+                            list(getattr(orig_router, "routes", []) or []),
+                            f"{prefix}{sub_prefix}",
+                        )
+                    )
+                    continue
+                route_path = str(getattr(route, "path", "") or "")
+                full_path = f"{prefix}{route_path}"
+                child_routes = getattr(route, "routes", None)
+                if child_routes:
+                    paths.extend(_collect_paths(list(child_routes), full_path))
+                elif full_path:
+                    paths.append(full_path)
+            return paths
+
+        all_paths = _collect_paths(app_routes)
+        has_api_routes = any(path.startswith("/api/v1/") for path in all_paths)
         results.append(
             _result(
                 "API routing",
@@ -456,7 +485,18 @@ async def run_backend_checks(
                     )
                 )
             else:
-                network_probe = _database_network_probe(settings.database_url)
+                try:
+                    async with asyncio.timeout(settings.diagnostics_timeout_seconds):
+                        network_probe = await asyncio.to_thread(
+                            _database_network_probe, settings.database_url
+                        )
+                except TimeoutError:
+                    network_probe = {
+                        "status": "timeout",
+                        "dns": "unknown",
+                        "ipv6": "timeout",
+                        "ipv4": "timeout",
+                    }
                 try:
                     async with asyncio.timeout(settings.diagnostics_timeout_seconds):
                         async with engine.connect() as connection:
@@ -527,13 +567,13 @@ async def run_backend_checks(
 
     if selected("Redis") or selected("Rate limiter"):
         redis_started = time.perf_counter()
-        if not settings.redis_url:
+        if not settings.is_upstash_redis_configured:
             if selected("Redis"):
                 results.append(
                     _result(
                         "Redis",
                         Status.SKIPPED,
-                        message="Redis is not configured.",
+                        message="Upstash Redis REST cache/rate-limit store is not configured.",
                     )
                 )
             if selected("Rate limiter"):
@@ -542,7 +582,7 @@ async def run_backend_checks(
                         "Rate limiter",
                         Status.WARNING,
                         message="The in-memory rate limiter is instance-local and is not shared across serverless instances.",
-                        action="Configure REDIS_URL for shared rate limiting in production.",
+                        action="Configure UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN for shared rate limiting in production.",
                     )
                 )
         else:
@@ -560,7 +600,7 @@ async def run_backend_checks(
                         duration_ms=round((time.perf_counter() - redis_started) * 1000),
                         message="Redis responded to PING." if redis_ok else "Redis did not respond to PING.",
                         error_category=None if redis_ok else "REDIS_ERROR",
-                        action=None if redis_ok else "Verify REDIS_URL and Redis availability.",
+                        action=None if redis_ok else "Verify UPSTASH_REDIS_REST_URL, UPSTASH_REDIS_REST_TOKEN, and Redis availability.",
                     )
                 )
             if selected("Rate limiter"):
@@ -610,8 +650,10 @@ async def _authorize(token: str | None) -> None:
 
 
 async def _rate_limit(request: Request, bucket: str, limit: int = _RATE_LIMIT) -> None:
+    from app.core.rate_limit import extract_client_ip
+
     now = time.monotonic()
-    key = f"{bucket}:{request.client.host if request.client else 'unknown'}"
+    key = f"{bucket}:{extract_client_ip(request)}"
     async with _state_lock:
         calls = _rate_buckets[key]
         while calls and calls[0] <= now - _RATE_WINDOW_SECONDS:
@@ -677,11 +719,11 @@ async def run_diagnostics(
         "Image repository and storage",
         "Authentication and session repository",
     }
-    if test_name is not None and test_name not in allowed_tests:
-        raise HTTPException(status_code=400, detail="Unknown diagnostic test name.")
     await _authorize(x_pns_diagnostics_token)
     await _rate_limit(request, "run", limit=10)
-    results, duration_ms = await run_backend_checks(request.url.path, test_name)
+    if test_name is not None and test_name not in allowed_tests:
+        raise HTTPException(status_code=400, detail="Unknown diagnostic test name.")
+    results, duration_ms = await run_backend_checks(request.app, test_name)
     if test_name is None or test_name == "Serverless execution":
         results.append(
             _result(
@@ -799,7 +841,6 @@ async def get_diagnostics_results(
                 "results": [],
                 "message": "No transient browser diagnostic results are available on this serverless instance.",
             }
-        value = _browser_results[key]
         return _combined_response(key)
 
 
@@ -824,5 +865,5 @@ function escapeHtml(value){return String(value).replace(/[&<>"']/g,char=>({'&':'
 function error(message){document.querySelector('#error').textContent=message}
 async function browserTests(correlation){if(!backendBase){error('BACKEND_PUBLIC_URL is not configured; no browser request was made.');return []}const target=backendBase+'/api/health';async function probe(credentials){const started=performance.now();const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),8000);let response=null,category='CORS_ERROR',message='The browser blocked or could not reach the backend. Check CORS, network access and browser console details.';try{response=await fetch(target,{method:'GET',mode:'cors',credentials,headers:{'X-PNS-Diagnostic-Probe':'1'},signal:controller.signal});category=response.ok?null:'HTTP_ERROR';message=response.ok?'Browser request succeeded.':`Backend returned HTTP ${response.status}.`}catch(e){if(e.name==='AbortError'){category='CONNECTION_TIMEOUT';message='The browser request timed out after 8 seconds.'}}finally{clearTimeout(timer)}return{response,category,message,duration_ms:Math.round(performance.now()-started)}}const ordinary=await probe('omit');const credentialed=await probe('include');const sameOrigin=location.origin===new URL(target).origin;const base={correlation_id:correlation,target_url:target,timestamp:new Date().toISOString()};const items=[{...base,test_type:'browser_to_backend',http_status:ordinary.response?.status??null,duration_ms:ordinary.duration_ms,status:ordinary.response?.ok?'PASS':'FAIL',error_category:ordinary.category,error_message:ordinary.message},{...base,test_type:'browser_cors_preflight',http_status:ordinary.response?.status??null,duration_ms:ordinary.duration_ms,status:sameOrigin?'SKIPPED':ordinary.response?'PASS':'FAIL',error_category:sameOrigin?null:ordinary.response?null:ordinary.category,error_message:sameOrigin?'Dashboard and backend are same-origin; browser CORS preflight was not exercised.':ordinary.response?'The browser accepted the cross-origin preflight.':ordinary.message},{...base,test_type:'browser_credentialed_request',http_status:credentialed.response?.status??null,duration_ms:credentialed.duration_ms,credentials_included:true,status:credentialed.response?.ok?'PASS':'FAIL',error_category:credentialed.category,error_message:credentialed.message}];for(const item of items){try{await api('/api/v1/diagnostics/browser-result',{method:'POST',body:JSON.stringify(item)})}catch(e){error(`Browser test completed locally but could not report its result: ${e.message}`)}}return items}
 document.querySelector('#run').onclick=async()=>{const button=document.querySelector('#run');button.disabled=true;error('');try{const data=await api('/api/v1/diagnostics/run',{method:'POST'});const browser=await browserTests(data.correlation_id);let latest={results:[]};try{latest=await api(`/api/v1/diagnostics/results?correlation_id=${encodeURIComponent(data.correlation_id)}`)}catch(e){}const returned=latest.results||[];const browserResults=returned.filter(x=>x.name.startsWith('Browser '));const localResults=browser.map(x=>({...x,name:x.test_type.replace(/_/g,' ').replace(/\b\w/g,char=>char.toUpperCase())}));const all=[...(data.results||[]),...(browserResults.length?browserResults:localResults)];render({...data,results:all,failed_count:all.filter(x=>x.status==='FAIL').length,warning_count:all.filter(x=>x.status==='WARNING').length,status:all.some(x=>x.status==='FAIL')?(all.every(x=>x.status==='FAIL')?'UNHEALTHY':'PARTIALLY_HEALTHY'):all.some(x=>x.status==='WARNING')?'PARTIALLY_HEALTHY':'HEALTHY'})}catch(e){error(e.message)}finally{button.disabled=false}};
-document.querySelector('#refresh').onclick=async()=>{error('');try{const data=await api('/api/v1/diagnostics/results');const previous=lastData?.results?.filter(x=>!x.name.startsWith('Browser '))||[];const browser=data.results||[];render({...data,results:[...previous,...browser],failed_count:[...previous,...browser].filter(x=>x.status==='FAIL').length,warning_count:[...previous,...browser].filter(x=>x.status==='WARNING').length})}catch(e){error(e.message)}};
+document.querySelector('#refresh').onclick=async()=>{error('');try{const query=lastData?.correlation_id?`?correlation_id=${encodeURIComponent(lastData.correlation_id)}`:'';const data=await api(`/api/v1/diagnostics/results${query}`);render(data)}catch(e){error(e.message)}};
 document.querySelector('#copy').onclick=async()=>{if(!lastData){error('Run or refresh diagnostics before copying a report.');return}const results=lastData.results||[];const report=['PNS CONNECTIVITY REPORT',`Timestamp: ${new Date().toISOString()}`,...results.map(x=>`${x.name}: ${x.status}${x.target?'\nTarget: '+x.target:''}${x.message?'\nError/Details: '+x.message:''}${x.suggested_action?'\nSuggested action: '+x.suggested_action:''}`),`Overall: ${lastData.status||'NOT_TESTED'}`].join('\n\n');try{await navigator.clipboard.writeText(report);error('Diagnostic report copied to clipboard.')}catch(_){error('Clipboard access was denied by the browser.')}};</script></body></html>"""

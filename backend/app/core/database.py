@@ -11,15 +11,22 @@ from sqlalchemy.ext.asyncio import (
     async_sessionmaker,
     create_async_engine,
 )
-from sqlalchemy.exc import DBAPIError, IntegrityError, SQLAlchemyError
+from sqlalchemy.exc import (
+    DBAPIError,
+    IntegrityError,
+    SQLAlchemyError,
+    TimeoutError as SQLAlchemyTimeoutError,
+)
 
-from app.core.config import database_url_for_asyncpg, get_settings
+from app.core.config import asyncpg_connect_args, database_url_for_asyncpg, get_settings
 from app.core.exceptions import ServiceUnavailableError
 
 logger = logging.getLogger("pns.database")
 
 
 def _is_connectivity_error(error: SQLAlchemyError) -> bool:
+    if isinstance(error, SQLAlchemyTimeoutError):
+        return True
     if isinstance(error, DBAPIError) and error.connection_invalidated:
         return True
     original = getattr(error, "orig", None)
@@ -39,6 +46,7 @@ def get_engine() -> AsyncEngine | None:
     raw_url = settings.database_url
     if not raw_url:
         return None
+    connect_args = {"statement_cache_size": 0, **asyncpg_connect_args(raw_url)}
     return create_async_engine(
         database_url_for_asyncpg(raw_url),
         pool_pre_ping=True,
@@ -46,7 +54,7 @@ def get_engine() -> AsyncEngine | None:
         max_overflow=settings.database_max_overflow,
         pool_recycle=settings.database_pool_recycle_seconds,
         pool_timeout=settings.database_pool_timeout_seconds,
-        connect_args={"statement_cache_size": 0},
+        connect_args=connect_args,
     )
 
 

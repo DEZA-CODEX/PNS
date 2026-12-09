@@ -1,10 +1,10 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { usePathname } from "next/navigation";
 import logo from "@/assets/pns logo.png";
 import logoWebp from "@/assets/pns-logo.webp";
-import { roomCategories } from "@/data/rooms";
 
 const links = [
   { label: "Home", href: "/" },
@@ -28,16 +28,20 @@ const diningLinks = [
   { label: "Clinq", href: "/dining#clinq", description: "Casual bar & lounge" },
 ];
 
-const roomLinks = roomCategories.map((room) => ({
-  label: room.name,
-  href: "/rooms#rooms",
-  description: room.category,
-}));
+const roomLinks = [
+  {
+    label: "Explore room types",
+    href: "/rooms#rooms",
+    description: "Browse rooms and check availability",
+  },
+];
 
 const banquetLinks = [
-  { label: "Tamara", href: "/banquet#halls", description: "Grand celebrations" },
-  { label: "Tavisha", href: "/banquet#halls", description: "Gather beautifully" },
-  { label: "Titiksha", href: "/banquet#halls", description: "Meet and connect" },
+  {
+    label: "Explore banquet halls",
+    href: "/banquet#halls",
+    description: "Browse halls and event packages",
+  },
 ];
 
 export function Navbar({ onBook }: { onBook: () => void }) {
@@ -47,14 +51,29 @@ export function Navbar({ onBook }: { onBook: () => void }) {
   const pathname = usePathname();
 
   useEffect(() => {
-    const onScroll = () => setSolid(window.scrollY > 80);
+    let rafId = 0;
+    const checkScroll = () => {
+      rafId = 0;
+      const next = window.scrollY > 80;
+      setSolid((current) => (current === next ? current : next));
+    };
+    const onScroll = () => {
+      if (!rafId) rafId = window.requestAnimationFrame(checkScroll);
+    };
+    checkScroll();
     window.addEventListener("scroll", onScroll, { passive: true });
-    return () => window.removeEventListener("scroll", onScroll);
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
   }, []);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setGalleryOpen(false);
+      if (event.key === "Escape") {
+        setGalleryOpen(false);
+        setOpen(false);
+      }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
@@ -69,7 +88,7 @@ export function Navbar({ onBook }: { onBook: () => void }) {
       }`}
     >
       <nav className="flex w-full items-center justify-between px-[clamp(1rem,3vw,2rem)]">
-        <a href="#top" className="navbar-logo-link leading-none" data-cursor="Home">
+        <Link href="/" className="navbar-logo-link leading-none" data-cursor="Home">
           <picture>
             <source srcSet={logoWebp.src} type="image/webp" />
             <img
@@ -81,7 +100,7 @@ export function Navbar({ onBook }: { onBook: () => void }) {
               className="h-[clamp(3.25rem,5vw,4.5rem)] w-auto object-contain"
             />
           </picture>
-        </a>
+        </Link>
 
         <ul className="hidden items-center gap-[clamp(1.25rem,3vw,2.5rem)] lg:flex">
           {links.map((l) => (
@@ -89,40 +108,30 @@ export function Navbar({ onBook }: { onBook: () => void }) {
               <div
                 className={`group relative ${l.label === "Gallery" && galleryOpen ? "is-open" : ""}`}
               >
-                {l.label === "Gallery" ? (
-                  <a
-                    href={l.href}
-                    className={`eyebrow text-[calc(var(--type-label)_+_2px)] transition-colors underline-offset-4 decoration-[1px] hover:text-[#000000] hover:underline lg:text-[calc(0.78rem_+_2px)] ${pathname === l.href ? "text-[#000000] underline" : ""}`}
-                    data-cursor=""
-                  >
-                    {l.label}
-                  </a>
-                ) : (
-                  <a
-                    href={l.href}
-                    className={`eyebrow text-[calc(var(--type-label)_+_2px)] transition-colors underline-offset-4 decoration-[1px] hover:text-[#000000] hover:underline lg:text-[calc(0.78rem_+_2px)] ${pathname === l.href ? "text-[#000000] underline" : ""}`}
-                    data-cursor=""
-                  >
-                    {l.label}
-                  </a>
-                )}
+                <Link
+                  href={l.href}
+                  className={`eyebrow text-[calc(var(--type-label)_+_2px)] transition-colors underline-offset-4 decoration-[1px] hover:text-[#000000] hover:underline lg:text-[calc(0.78rem_+_2px)] ${pathname === l.href ? "text-[#000000] underline" : ""}`}
+                  data-cursor=""
+                >
+                  {l.label}
+                </Link>
                 {l.label === "Gallery" ? (
                   <div className="pointer-events-none absolute left-1/2 top-full z-[70] mt-0 w-44 -translate-x-1/2 translate-y-2 border border-gold/40 bg-[var(--color-navy)] p-2 opacity-0 shadow-[var(--shadow-cinema)] transition-all group-hover:pointer-events-auto group-hover:translate-y-0 group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:translate-y-0 group-focus-within:opacity-100 group-[.is-open]:pointer-events-auto group-[.is-open]:translate-y-0 group-[.is-open]:opacity-100">
                     {galleryLinks.map((item) => (
-                      <a
+                      <Link
                         key={item.href}
                         href={item.href}
                         onClick={() => setGalleryOpen(false)}
                         className="block px-3 py-2.5 text-[calc(0.75rem_+_2px)] font-semibold uppercase tracking-[0.12em] text-[var(--color-ivory)] transition-colors underline-offset-2 decoration-[1px] hover:bg-[color-mix(in_oklab,var(--color-ivory)_10%,transparent)] hover:text-gold hover:underline focus-visible:bg-[color-mix(in_oklab,var(--color-ivory)_10%,transparent)] focus-visible:text-gold"
                       >
                         {item.label}
-                      </a>
+                      </Link>
                     ))}
                   </div>
                 ) : l.label === "Dining" ? (
                   <div className="pointer-events-none absolute left-1/2 top-full z-[70] mt-0 w-52 -translate-x-1/2 translate-y-2 border border-gold/40 bg-[var(--color-navy)] p-3 opacity-0 shadow-[var(--shadow-cinema)] transition-all group-hover:pointer-events-auto group-hover:translate-y-0 group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:translate-y-0 group-focus-within:opacity-100">
                     {diningLinks.map((item) => (
-                      <a
+                      <Link
                         key={item.href}
                         href={item.href}
                         className="group/dropdown-item block px-3 py-2 text-[calc(0.75rem_+_2px)] font-semibold uppercase tracking-[0.12em] text-[var(--color-ivory)] transition-colors underline-offset-2 decoration-[1px] hover:bg-[color-mix(in_oklab,var(--color-ivory)_10%,transparent)] hover:text-gold hover:underline focus-visible:bg-[color-mix(in_oklab,var(--color-ivory)_10%,transparent)] focus-visible:text-gold"
@@ -131,13 +140,13 @@ export function Navbar({ onBook }: { onBook: () => void }) {
                         <span className="mt-1 block text-[calc(0.6rem_+_2px)] font-normal tracking-[0.08em] text-[var(--color-ivory)]/70 group-hover/dropdown-item:text-[var(--color-ivory)]">
                           {item.description}
                         </span>
-                      </a>
+                      </Link>
                     ))}
                   </div>
                 ) : l.label === "Rooms" ? (
                   <div className="pointer-events-none absolute left-1/2 top-full z-[70] mt-0 w-52 -translate-x-1/2 translate-y-2 border border-gold/40 bg-[var(--color-navy)] p-3 opacity-0 shadow-[var(--shadow-cinema)] transition-all group-hover:pointer-events-auto group-hover:translate-y-0 group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:translate-y-0 group-focus-within:opacity-100">
                     {roomLinks.map((item) => (
-                      <a
+                      <Link
                         key={item.label}
                         href={item.href}
                         className="group/dropdown-item block px-3 py-2 text-[calc(0.75rem_+_2px)] font-semibold uppercase tracking-[0.12em] text-[var(--color-ivory)] transition-colors underline-offset-2 decoration-[1px] hover:bg-[color-mix(in_oklab,var(--color-ivory)_10%,transparent)] hover:text-gold hover:underline focus-visible:bg-[color-mix(in_oklab,var(--color-ivory)_10%,transparent)] focus-visible:text-gold"
@@ -146,13 +155,13 @@ export function Navbar({ onBook }: { onBook: () => void }) {
                         <span className="mt-1 block text-[calc(0.6rem_+_2px)] font-normal tracking-[0.08em] text-[var(--color-ivory)]/70 group-hover/dropdown-item:text-[var(--color-ivory)]">
                           {item.description}
                         </span>
-                      </a>
+                      </Link>
                     ))}
                   </div>
                 ) : l.label === "Banquet" ? (
                   <div className="pointer-events-none absolute left-1/2 top-full z-[70] mt-0 w-64 -translate-x-1/2 translate-y-2 border border-gold/40 bg-[var(--color-navy)] p-3 opacity-0 shadow-[var(--shadow-cinema)] transition-all group-hover:pointer-events-auto group-hover:translate-y-0 group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:translate-y-0 group-focus-within:opacity-100">
                     {banquetLinks.map((item) => (
-                      <a
+                      <Link
                         key={item.label}
                         href={item.href}
                         className="group/dropdown-item block px-3 py-2 text-[calc(0.75rem_+_2px)] font-semibold uppercase tracking-[0.12em] text-[var(--color-ivory)] transition-colors underline-offset-2 decoration-[1px] hover:bg-[color-mix(in_oklab,var(--color-ivory)_10%,transparent)] hover:text-gold hover:underline focus-visible:bg-[color-mix(in_oklab,var(--color-ivory)_10%,transparent)] focus-visible:text-gold"
@@ -161,7 +170,7 @@ export function Navbar({ onBook }: { onBook: () => void }) {
                         <span className="mt-1 block text-[calc(0.6rem_+_2px)] font-normal tracking-[0.08em] text-[var(--color-ivory)]/70 group-hover/dropdown-item:text-[var(--color-ivory)]">
                           {item.description}
                         </span>
-                      </a>
+                      </Link>
                     ))}
                   </div>
                 ) : null}
@@ -172,13 +181,15 @@ export function Navbar({ onBook }: { onBook: () => void }) {
 
         <div className="flex items-center gap-4">
           <button
-            onClick={onBook}
+            type="button"
+            onClick={() => onBook()}
             data-cursor=""
             className="luxury-button luxury-button-hover hidden px-5 py-2.5 lg:block"
           >
             Book your stay
           </button>
           <button
+            type="button"
             aria-label="Menu"
             aria-expanded={open}
             aria-controls="mobile-navigation"
@@ -203,77 +214,128 @@ export function Navbar({ onBook }: { onBook: () => void }) {
         {links.map((l) =>
           l.label === "Gallery" ? (
             <div key={l.href} className="border-b border-gold/20 pb-4">
-              <button
-                type="button"
-                aria-expanded={galleryOpen}
-                aria-haspopup="true"
-                onClick={() => setGalleryOpen((value) => !value)}
-                className="eyebrow text-[calc(var(--type-label)_+_2px)] transition-colors hover:text-[#000000]"
-                data-cursor=""
-              >
-                Gallery
-              </button>
+              <div className="flex items-center justify-between gap-3">
+                <Link
+                  href="/gallery"
+                  onClick={() => {
+                    setGalleryOpen(false);
+                    setOpen(false);
+                  }}
+                  className={`eyebrow text-[calc(var(--type-label)_+_2px)] transition-colors hover:text-[#000000] ${pathname === l.href ? "text-[#000000] underline" : ""}`}
+                  data-cursor=""
+                >
+                  Gallery
+                </Link>
+                <button
+                  type="button"
+                  aria-label="Toggle gallery quick links"
+                  aria-expanded={galleryOpen}
+                  aria-haspopup="true"
+                  onClick={() => setGalleryOpen((value) => !value)}
+                  className="eyebrow px-2 py-1 text-[calc(var(--type-label)_+_1px)] text-[var(--color-navy-soft)] transition-colors hover:text-[#000000]"
+                >
+                  {galleryOpen ? "−" : "+"}
+                </button>
+              </div>
               {galleryOpen ? (
-                <div className="mt-3 grid grid-cols-3 gap-2 pl-3">
+                <div className="mt-3 grid grid-cols-2 gap-2 pl-3 sm:grid-cols-4">
+                  <Link
+                    href="/gallery"
+                    onClick={() => {
+                      setGalleryOpen(false);
+                      setOpen(false);
+                    }}
+                    className="eyebrow text-[calc(var(--type-label)_+_2px)] text-[var(--color-navy-soft)] transition-colors hover:text-[var(--color-navy)] hover:underline"
+                  >
+                    All photos
+                  </Link>
                   {galleryLinks.map((item) => (
-                    <a
+                    <Link
                       key={item.href}
                       href={item.href}
-                      onClick={() => setOpen(false)}
+                      onClick={() => {
+                        setGalleryOpen(false);
+                        setOpen(false);
+                      }}
                       className="eyebrow text-[calc(var(--type-label)_+_2px)] text-[var(--color-navy-soft)] transition-colors hover:text-[var(--color-navy)] hover:underline"
                     >
                       {item.label}
-                    </a>
+                    </Link>
                   ))}
                 </div>
               ) : null}
             </div>
+          ) : l.label === "Dining" ? (
+            <div key={l.href} className="border-b border-gold/20 pb-4">
+              <Link
+                href={l.href}
+                onClick={() => setOpen(false)}
+                className={`eyebrow text-[calc(var(--type-label)_+_2px)] transition-colors hover:text-[#000000] ${pathname === l.href ? "text-[#000000] underline" : ""}`}
+                data-cursor=""
+              >
+                Dining
+              </Link>
+              <div className="mt-3 grid grid-cols-3 gap-2 pl-3">
+                {diningLinks.map((item) => (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    onClick={() => setOpen(false)}
+                    className="eyebrow text-[calc(var(--type-label)_+_2px)] text-[var(--color-navy-soft)] transition-colors underline-offset-2 decoration-[1px] hover:text-[var(--color-navy)] hover:underline"
+                  >
+                    {item.label}
+                  </Link>
+                ))}
+              </div>
+            </div>
           ) : l.label === "Rooms" ? (
             <div key={l.href} className="border-b border-gold/20 pb-4">
-              <a
+              <Link
                 href={l.href}
+                onClick={() => setOpen(false)}
                 className={`eyebrow text-[calc(var(--type-label)_+_2px)] transition-colors hover:text-[#000000] ${pathname === l.href ? "text-[#000000] underline" : ""}`}
                 data-cursor=""
               >
                 Rooms
-              </a>
-              <div className="mt-3 grid grid-cols-2 gap-2 pl-3">
+              </Link>
+              <div className="mt-3 grid gap-2 pl-3">
                 {roomLinks.map((item) => (
-                  <a
+                  <Link
                     key={item.label}
                     href={item.href}
                     onClick={() => setOpen(false)}
                     className="eyebrow text-[calc(var(--type-label)_+_2px)] text-[var(--color-navy-soft)] transition-colors hover:text-[var(--color-navy)] hover:underline"
                   >
                     {item.label}
-                  </a>
+                  </Link>
                 ))}
               </div>
             </div>
           ) : l.label === "Banquet" ? (
             <div key={l.href} className="border-b border-gold/20 pb-4">
-              <a
+              <Link
                 href={l.href}
+                onClick={() => setOpen(false)}
                 className={`eyebrow text-[calc(var(--type-label)_+_2px)] transition-colors hover:text-[#000000] ${pathname === l.href ? "text-[#000000] underline" : ""}`}
                 data-cursor=""
               >
                 Banquet
-              </a>
+              </Link>
               <div className="mt-3 grid gap-2 pl-3">
                 {banquetLinks.map((item) => (
-                  <a
+                  <Link
                     key={item.label}
                     href={item.href}
                     onClick={() => setOpen(false)}
                     className="eyebrow text-[calc(var(--type-label)_+_2px)] text-[var(--color-navy-soft)] transition-colors hover:text-[var(--color-navy)] hover:underline"
                   >
                     {item.label}
-                  </a>
+                  </Link>
                 ))}
               </div>
             </div>
           ) : (
-            <a
+            <Link
               key={l.href}
               href={l.href}
               className={`eyebrow text-[calc(var(--type-label)_+_2px)] transition-colors underline-offset-4 decoration-[1px] hover:text-[#000000] hover:underline ${pathname === l.href ? "text-[#000000] underline" : ""}`}
@@ -281,27 +343,11 @@ export function Navbar({ onBook }: { onBook: () => void }) {
               data-cursor=""
             >
               {l.label}
-            </a>
+            </Link>
           ),
         )}
-        <div className="border-t border-gold/20 pt-4">
-          <p className="eyebrow text-ink">Dining</p>
-          <div className="mt-2 grid grid-cols-3 gap-2">
-            {["vrindavan", "cloud-9", "clinq"].map((section) => (
-              <a
-                key={section}
-                href={`/dining#${section}`}
-                onClick={() => setOpen(false)}
-                className="eyebrow text-[calc(var(--type-label)_+_2px)] text-[var(--color-navy-soft)] transition-colors underline-offset-2 decoration-[1px] hover:text-[var(--color-navy)] hover:underline"
-              >
-                {section === "cloud-9"
-                  ? "Cloud 9"
-                  : section.charAt(0).toUpperCase() + section.slice(1)}
-              </a>
-            ))}
-          </div>
-        </div>
         <button
+          type="button"
           onClick={() => {
             setOpen(false);
             onBook();

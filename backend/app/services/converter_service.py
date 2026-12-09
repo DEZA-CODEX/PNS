@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import io
 import re
-import warnings
 from importlib import import_module
 from pathlib import PurePath
 
@@ -33,7 +32,7 @@ def _safe_stem(filename: str) -> str:
     basename = filename.replace("\\", "/").rsplit("/", 1)[-1]
     stem = PurePath(basename).stem
     cleaned = re.sub(r"-{2,}", "-", re.sub(r"[^a-zA-Z0-9._-]+", "-", stem)).strip("-._")
-    return cleaned or "image"
+    return (cleaned[:80].strip("-._") if cleaned else "") or "image"
 
 
 def output_filename(filename: str, used_names: set[str]) -> str:
@@ -69,32 +68,37 @@ def convert_image(data: bytes, settings: Settings | None = None) -> bytes:
         )
 
     try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", Image.DecompressionBombWarning)
-            with Image.open(io.BytesIO(data)) as image:
-                image_format = (image.format or "").upper()
-                if image_format not in SUPPORTED_FORMATS:
-                    raise ConverterImageError(
-                        "unsupported_format",
-                        "Use a JPEG, PNG, WebP, GIF, TIFF, BMP, or AVIF image.",
-                    )
-                if getattr(image, "n_frames", 1) > 1:
-                    raise ConverterImageError(
-                        "animated_image_unsupported",
-                        "Animated images are not supported.",
-                    )
-                width, height = image.size
-                if width * height > config.converter_max_image_pixels:
-                    raise ConverterImageError(
-                        "image_too_large",
-                        "The image exceeds the allowed pixel dimensions.",
-                    )
-                image.load()
-                processed = ImageOps.exif_transpose(image.copy())
+        with Image.open(io.BytesIO(data)) as image:
+            image_format = (image.format or "").upper()
+            if image_format not in SUPPORTED_FORMATS:
+                raise ConverterImageError(
+                    "unsupported_format",
+                    "Use a JPEG, PNG, WebP, GIF, TIFF, BMP, or AVIF image.",
+                )
+            if getattr(image, "n_frames", 1) > 1:
+                raise ConverterImageError(
+                    "animated_image_unsupported",
+                    "Animated images are not supported.",
+                )
+            width, height = image.size
+            if width <= 0 or height <= 0 or width * height > config.converter_max_image_pixels:
+                raise ConverterImageError(
+                    "image_too_large",
+                    "The image exceeds the allowed pixel dimensions.",
+                )
+            image.load()
+            copied = image.copy()
+            try:
+                processed = ImageOps.exif_transpose(copied)
+            finally:
+                copied.close()
+            try:
                 if processed.mode not in {"RGB", "RGBA"}:
-                    processed = processed.convert(
+                    converted_mode = processed.convert(
                         "RGBA" if "A" in processed.getbands() else "RGB"
                     )
+                    processed.close()
+                    processed = converted_mode
                 output = io.BytesIO()
                 processed.save(
                     output,
@@ -102,6 +106,7 @@ def convert_image(data: bytes, settings: Settings | None = None) -> bytes:
                     quality=config.converter_webp_quality,
                     method=config.converter_webp_method,
                 )
+            finally:
                 processed.close()
 
         converted = output.getvalue()

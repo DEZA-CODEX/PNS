@@ -12,7 +12,7 @@ export function createPageMetadata({ title, description, path }: PageMetadataInp
   const sharingTitle = path === "/" ? title : `${title} | ${siteName}`;
 
   return {
-    title,
+    title: path === "/" ? { absolute: title } : title,
     description,
     alternates: { canonical: path },
     openGraph: {

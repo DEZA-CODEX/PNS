@@ -25,11 +25,10 @@ function keyFor(key: string) {
 }
 
 function ttlFor(ttl?: number) {
-  return Number.isFinite(ttl) && ttl && ttl > 0
-    ? Math.floor(ttl)
-    : Number.isFinite(DEFAULT_TTL) && DEFAULT_TTL > 0
-      ? DEFAULT_TTL
-      : 60;
+  if (typeof ttl === "number" && Number.isFinite(ttl) && ttl > 0) {
+    return Math.max(1, Math.floor(ttl));
+  }
+  return Number.isFinite(DEFAULT_TTL) && DEFAULT_TTL > 0 ? Math.max(1, DEFAULT_TTL) : 60;
 }
 
 async function withoutRedis<T>(
@@ -66,13 +65,18 @@ export async function deleteCached(...keys: string[]): Promise<boolean> {
 
 export async function invalidateCachedPattern(pattern: string): Promise<number> {
   return withoutRedis("pattern invalidation", 0, async (client) => {
-    let cursor = 0;
+    let cursor = "0";
     let deleted = 0;
-    do {
+    const maxIterations = 1000;
+    for (let i = 0; i < maxIterations; i += 1) {
       const [nextCursor, keys] = await client.scan(cursor, { match: keyFor(pattern), count: 100 });
-      cursor = Number(nextCursor);
       if (keys.length > 0) deleted += await client.del(...keys);
-    } while (cursor !== 0);
+      const next = String(nextCursor ?? "0").trim();
+      if (!/^\d+$/.test(next) || next === "0") {
+        return deleted;
+      }
+      cursor = next;
+    }
     return deleted;
   });
 }

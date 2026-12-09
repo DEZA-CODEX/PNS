@@ -1,7 +1,7 @@
 "use client";
 
 import { CheckCircle2, ShieldCheck } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import Link from "next/link";
 
 import { AuthButton } from "../components/AuthButton";
@@ -11,6 +11,7 @@ import { AuthMessage } from "../components/AuthMessage";
 import { PasswordInput } from "../components/PasswordInput";
 import { authService, isValidEmail } from "../services/authService";
 import type { LoginFormData } from "../types";
+import { ApiConfigurationError } from "@/lib/api-client";
 
 const initialForm: LoginFormData = {
   email: "",
@@ -27,7 +28,12 @@ export function AdminLogin() {
 
   const handleChange = (field: keyof LoginFormData, value: string | boolean) => {
     setForm((current) => ({ ...current, [field]: value }));
-    setErrors((current) => ({ ...current, [field]: undefined }));
+    setErrors((current) => {
+      if (!(field in current)) return current;
+      const next = { ...current };
+      delete next[field];
+      return next;
+    });
     setSubmitMessage(null);
   };
 
@@ -60,18 +66,34 @@ export function AdminLogin() {
     setIsLoading(true);
     setSubmitMessage(null);
 
-    const result = await authService.login(form);
-    setIsLoading(false);
+    try {
+      const result = await authService.login(form);
+      if (!result.success) {
+        setSubmitTone("error");
+        setSubmitMessage(result.message ?? "Invalid email or password.");
+        return;
+      }
 
-    if (!result.success) {
+      setSubmitTone("success");
+      setSubmitMessage("Signed in successfully.");
+      window.location.assign("/admin");
+    } catch (error) {
       setSubmitTone("error");
-      setSubmitMessage(result.message ?? "Invalid email or password.");
-      return;
+      if (error instanceof ApiConfigurationError) {
+        setSubmitMessage(error.message);
+      } else if (
+        error instanceof TypeError ||
+        (error instanceof Error && error.name === "TimeoutError")
+      ) {
+        setSubmitMessage(
+          "Unable to reach the sign-in service. Check the frontend API URL, backend availability, and backend CORS settings, then try again.",
+        );
+      } else {
+        setSubmitMessage("Sign-in could not be completed. Please try again.");
+      }
+    } finally {
+      setIsLoading(false);
     }
-
-    setSubmitTone("success");
-    setSubmitMessage("Signed in successfully.");
-    window.location.assign("/admin");
   };
 
   return (
@@ -94,7 +116,7 @@ export function AdminLogin() {
             label="Email / Username"
             type="email"
             autoComplete="username"
-            placeholder="name@pnsnakshatra.com"
+            placeholder="name@hotelpnsnakshatra.com"
             value={form.email}
             onChange={(event) => handleChange("email", event.target.value)}
             error={errors.email}

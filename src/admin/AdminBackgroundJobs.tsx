@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch } from "@/lib/api-client";
 
 type Job = {
@@ -27,27 +27,54 @@ function formatTime(value: string | null) {
 export function AdminBackgroundJobs({ canCreate }: { canCreate: boolean }) {
   const [jobs, setJobs] = useState<Job[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState("");
+  const controllerRef = useRef<AbortController | null>(null);
 
-  const loadJobs = useCallback(async () => {
+  const loadJobs = useCallback(async (manual = false) => {
+    controllerRef.current?.abort();
+    const controller = new AbortController();
+    controllerRef.current = controller;
+    if (manual) setRefreshing(true);
     try {
-      const response = await apiFetch("/admin/jobs?page=1&page_size=30", { timeoutMs: 8_000 });
-      if (!response.ok) throw new Error(`Jobs could not be loaded (HTTP ${response.status}).`);
-      const payload = (await response.json()) as { jobs?: Job[] };
+      const response = await apiFetch("/admin/jobs?page=1&page_size=30", {
+        timeoutMs: 8_000,
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8_000)]),
+      });
+      const payload = (await response.json().catch(() => ({}))) as {
+        jobs?: Job[];
+        detail?: string;
+        error?: { message?: string };
+      };
+      if (!response.ok) {
+        throw new Error(
+          payload.error?.message ??
+            payload.detail ??
+            `Jobs could not be loaded (HTTP ${response.status}).`,
+        );
+      }
       if (!Array.isArray(payload.jobs)) throw new Error("The jobs response was invalid.");
+      if (controller.signal.aborted) return;
       setJobs(payload.jobs);
       setError("");
     } catch (reason) {
+      if (controller.signal.aborted) return;
       setError(reason instanceof Error ? reason.message : "Jobs could not be loaded.");
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, []);
 
   useEffect(() => {
     const timer = window.setTimeout(() => void loadJobs(), 0);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      controllerRef.current?.abort();
+    };
   }, [loadJobs]);
 
   const hasActiveJobs = jobs.some((job) => activeStatuses.has(job.status));
@@ -69,8 +96,17 @@ export function AdminBackgroundJobs({ canCreate }: { canCreate: boolean }) {
         },
         body: JSON.stringify({ type: "cache.invalidate_images" }),
       });
-      if (!response.ok)
-        throw new Error(`The cache refresh could not be queued (HTTP ${response.status}).`);
+      const body = (await response.json().catch(() => ({}))) as {
+        detail?: string;
+        error?: { message?: string };
+      };
+      if (!response.ok) {
+        throw new Error(
+          body.error?.message ??
+            body.detail ??
+            `The cache refresh could not be queued (HTTP ${response.status}).`,
+        );
+      }
       await loadJobs();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "The cache refresh could not be queued.");
@@ -88,28 +124,48 @@ export function AdminBackgroundJobs({ canCreate }: { canCreate: boolean }) {
             Track worker tasks and retry state. Active jobs refresh every 10 seconds.
           </p>
         </div>
-        {canCreate ? (
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            disabled={creating}
-            onClick={() => void enqueueCacheRefresh()}
-            className="rounded-lg bg-[#051838] px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
+            disabled={refreshing || loading}
+            onClick={() => void loadJobs(true)}
+            className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-[#051838] hover:bg-slate-50 disabled:opacity-50"
           >
-            {creating ? "Queueing..." : "Refresh image cache"}
+            {refreshing ? "Refreshing..." : "Refresh"}
           </button>
-        ) : null}
+          {canCreate ? (
+            <button
+              type="button"
+              disabled={creating}
+              onClick={() => void enqueueCacheRefresh()}
+              className="rounded-lg bg-[#051838] px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
+            >
+              {creating ? "Queueing..." : "Refresh image cache"}
+            </button>
+          ) : null}
+        </div>
       </div>
       {error ? (
-        <p role="alert" className="mt-4 text-sm text-red-700">
-          {error}
-        </p>
+        <div
+          role="alert"
+          className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
+        >
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={() => void loadJobs(true)}
+            className="rounded border border-red-300 px-3 py-1 text-xs font-medium text-red-800 hover:bg-red-100"
+          >
+            Retry
+          </button>
+        </div>
       ) : null}
       {loading ? (
         <p role="status" className="mt-5 text-sm text-slate-600">
           Loading jobs...
         </p>
       ) : null}
-      {!loading && jobs.length === 0 ? (
+      {!loading && !error && jobs.length === 0 ? (
         <p className="mt-5 text-sm text-slate-600">No background jobs have been recorded.</p>
       ) : null}
       {jobs.length > 0 ? (

@@ -46,7 +46,12 @@ export function CreateAdminAccount() {
 
   const handleChange = (field: keyof CreateAccountFormData, value: string) => {
     setForm((current) => ({ ...current, [field]: value }));
-    setErrors((current) => ({ ...current, [field]: undefined }));
+    setErrors((current) => {
+      if (!(field in current)) return current;
+      const next = { ...current };
+      delete next[field];
+      return next;
+    });
     setSubmitMessage(null);
   };
 
@@ -91,18 +96,24 @@ export function CreateAdminAccount() {
     setIsLoading(true);
     setSubmitMessage(null);
 
-    const result = await authService.createAccount(form);
-    setIsLoading(false);
+    try {
+      const result = await authService.createAccount(form);
 
-    if (!result.success) {
+      if (!result.success) {
+        setSubmitTone("error");
+        setSubmitMessage(result.message ?? "Please review the account details and try again.");
+        return;
+      }
+
+      setSubmitTone("success");
+      setSubmitMessage("Account created successfully.");
+      setAccountCreated(true);
+    } catch {
       setSubmitTone("error");
-      setSubmitMessage(result.message ?? "Please review the account details and try again.");
-      return;
+      setSubmitMessage("Unable to create account right now. Please try again.");
+    } finally {
+      setIsLoading(false);
     }
-
-    setSubmitTone("success");
-    setSubmitMessage("Account created successfully.");
-    setAccountCreated(true);
   };
 
   return (
@@ -114,7 +125,7 @@ export function CreateAdminAccount() {
           Already have access?{" "}
           <Link
             href="/admin/login"
-            className="font-medium text-[#051838] underline-offset-4 hover:underline"
+            className="font-medium text-[#f3f8fa] underline underline-offset-4 hover:text-[#cf8c55]"
           >
             Go to Admin Login
           </Link>
@@ -144,7 +155,7 @@ export function CreateAdminAccount() {
             label="Email"
             type="email"
             autoComplete="email"
-            placeholder="name@pnsnakshatra.com"
+            placeholder="name@hotelpnsnakshatra.com"
             value={form.email}
             onChange={(event) => handleChange("email", event.target.value)}
             error={errors.email}
@@ -196,7 +207,7 @@ export function CreateAdminAccount() {
 
           {confirmPasswordState && (
             <p
-              className={`text-xs ${confirmPasswordState.includes("match") ? "text-[#1d6c4a]" : "text-[#b34c46]"}`}
+              className={`text-xs ${confirmPasswordState === "Passwords match." ? "text-[#1d6c4a]" : "text-[#b34c46]"}`}
             >
               {confirmPasswordState}
             </p>

@@ -7,11 +7,17 @@ Type=simple
 User=pns
 Group=pns
 WorkingDirectory=/opt/pns/backend
-Environment=NODE_ENV=production
+Environment=APP_ENV=production
+Environment=PNS_TRUSTED_PROXY_HOPS=1
 Environment=PYTHONUNBUFFERED=1
-ExecStart=/opt/pns/backend/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --proxy-headers --forwarded-allow-ips=127.0.0.1
+EnvironmentFile=-/opt/pns/backend/.env
+ExecStart=/opt/pns/backend/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 2 --proxy-headers --forwarded-allow-ips=127.0.0.1
 Restart=on-failure
 RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/opt/pns/backend
 
 [Install]
 WantedBy=multi-user.target

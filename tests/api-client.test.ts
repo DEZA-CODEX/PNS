@@ -44,15 +44,21 @@ test("normalizes trailing slashes and duplicate API prefixes", () => {
   );
 });
 
-test("reports missing backend configuration and accepts relative URLs", () => {
+test("reports missing or invalid backend configuration and allows leading-slash relative URLs", () => {
   setApiUrl();
   assert.throws(() => apiUrl("/admin/auth/login"), ApiConfigurationError);
 
   setApiUrl("backend.vercel.app");
-  assert.equal(
-    apiUrl("/admin/auth/login"),
-    "http://localhost/api/v1/admin/auth/login",
-  );
+  assert.throws(() => apiUrl("/admin/auth/login"), ApiConfigurationError);
+
+  setApiUrl("ftp://backend.vercel.app");
+  assert.throws(() => apiUrl("/admin/auth/login"), ApiConfigurationError);
+
+  setApiUrl("//evil.example");
+  assert.throws(() => apiUrl("/admin/auth/login"), ApiConfigurationError);
+
+  setApiUrl("/");
+  assert.equal(apiUrl("/admin/auth/login"), "http://localhost/api/v1/admin/auth/login");
 });
 
 test("posts login to an absolute backend URL with credentials included", async () => {
@@ -75,6 +81,7 @@ test("posts login to an absolute backend URL with credentials included", async (
   assert.equal(requestInit?.method, "POST");
   assert.equal(requestInit?.credentials, "include");
   assert.equal(new Headers(requestInit?.headers).get("Content-Type"), "application/json");
+  assert.equal(new Headers(requestInit?.headers).get("X-Requested-With"), "XMLHttpRequest");
   assert.equal(requestInit?.body, "{}");
 });
 

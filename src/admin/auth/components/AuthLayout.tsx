@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 
 import Link from "next/link";
+import { AuthCard } from "./AuthCard";
 
 type AuthLayoutProps = {
   children: ReactNode;
@@ -53,8 +54,8 @@ export function AuthLayout({
             )}
           </div>
 
-          <div className="rounded-[24px] border border-white/20 bg-white/10 p-5 shadow-[0_24px_80px_-35px_rgba(0,0,0,0.8)] backdrop-blur-xl sm:p-6">
-            {children}
+          <div className="rounded-[26px] border border-white/20 bg-white/10 p-2 shadow-[0_24px_80px_-35px_rgba(0,0,0,0.8)] backdrop-blur-xl sm:p-2.5">
+            <AuthCard>{children}</AuthCard>
           </div>
 
           {footer && <div className="mt-4 text-center text-xs text-[#c7d3e0]">{footer}</div>}

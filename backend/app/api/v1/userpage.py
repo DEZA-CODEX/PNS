@@ -17,26 +17,28 @@ from app.repositories.admin_repository import (
     create_admin_user,
     create_group,
     delete_group,
-    find_admin_by_id,
     find_admin_by_email,
+    find_admin_by_id,
+    find_super_admin_by_email,
     get_assignable_groups,
     get_group,
     get_user_details,
+    invalidate_admin_sessions,
     is_foreign_key_violation,
     is_unique_violation,
     list_access_levels,
     list_groups,
     list_permissions,
     list_userpage_users,
-    replace_user_groups,
     replace_group_permissions,
+    replace_user_groups,
     set_user_group_membership,
     update_admin_user,
     update_group,
     write_audit_event,
 )
-from app.services.admin_service import create_password_hash
 from app.schemas.userpage import AddUserRequest
+from app.services.admin_service import create_password_hash_async
 
 router = APIRouter(prefix="/userpage")
 Database = Annotated[AsyncSession, Depends(get_db_session)]
@@ -58,6 +60,13 @@ def _error(request: Request, code: str, message: str, status_code: int) -> JSONR
 
 
 async def _body(request: Request) -> dict[str, Any]:
+    content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if content_type != "application/json" and not content_type.endswith("+json"):
+        raise AdminAuthError(
+            "unsupported_media_type",
+            "Content-Type must be application/json.",
+            415,
+        )
     try:
         body = await request.json()
     except (ValueError, UnicodeDecodeError) as error:
@@ -67,15 +76,22 @@ async def _body(request: Request) -> dict[str, Any]:
     return body
 
 
-def _text(value: Any, label: str) -> str:
+def _text(value: Any, label: str, *, max_length: int = 150) -> str:
     if not isinstance(value, str) or not value.strip():
         raise AdminAuthError("validation", f"{label} is required.", 422)
-    return value.strip()
+    cleaned = value.strip()
+    if len(cleaned) > max_length:
+        raise AdminAuthError(
+            "validation", f"{label} must be {max_length} characters or fewer.", 422
+        )
+    return cleaned
 
 
 def _group_ids(value: Any, *, allow_empty: bool = False) -> list[str]:
     if not isinstance(value, list) or (not value and not allow_empty):
         raise AdminAuthError("validation", "Please select a user group.", 422)
+    if len(value) > 50:
+        raise AdminAuthError("validation", "Too many groups selected.", 422)
     try:
         if not all(isinstance(item, str) for item in value):
             raise ValueError("group IDs must be strings")
@@ -85,6 +101,10 @@ def _group_ids(value: Any, *, allow_empty: bool = False) -> list[str]:
         return normalized
     except ValueError as error:
         raise AdminAuthError("validation", "The selected group is invalid.", 422) from error
+
+
+def _is_super_admin(actor: AdminContext) -> bool:
+    return (actor.user.get("role") or {}).get("name") == "Super Admin"
 
 
 async def _validate_assignable_groups(
@@ -106,11 +126,11 @@ async def get_users(
     request: Request,
     db: Database,
     _: Annotated[AdminContext, Depends(require_permission("users.read"))],
-    search: str | None = Query(default=None),
-    group_id: str | None = Query(default=None),
-    status: str | None = Query(default=None),
-    access_level: str | None = Query(default=None),
-    page: int = Query(default=1, ge=1),
+    search: str | None = Query(default=None, max_length=120),
+    group_id: str | None = Query(default=None, max_length=64),
+    status: str | None = Query(default=None, max_length=32),
+    access_level: str | None = Query(default=None, max_length=80),
+    page: int = Query(default=1, ge=1, le=10000),
     page_size: int = Query(default=10, ge=1, le=100),
 ) -> Response:
     if status and status not in {"active", "disabled"}:
@@ -172,14 +192,15 @@ async def add_user(
         )
     group_ids = [str(body.group_id)]
     await _validate_assignable_groups(db, group_ids)
-    if await find_admin_by_email(db, body.email):
+    if await find_admin_by_email(db, body.email) or await find_super_admin_by_email(db, body.email):
         return _error(request, "conflict", "A user with this email already exists.", 409)
     try:
+        password_hash = await create_password_hash_async(body.password)
         user = await create_admin_user(
             db,
             body.email,
             body.display_name,
-            create_password_hash(body.password),
+            password_hash,
             group_ids,
         )
         await write_audit_event(
@@ -207,15 +228,23 @@ async def delete_user(
     if existing is None:
         return _error(request, "not_found", "The requested user could not be found.", 404)
     if str(existing["id"]) == str(actor.user["id"]):
-        return _error(request, "protected_user", "You cannot delete your own account.", 409)
-    if existing["role_name"] == "Super Admin" and await count_active_super_admin_users(db) <= 1:
-        return _error(request, "protected_user", "The last active Super Admin cannot be deleted.", 409)
+        return _error(request, "protected_user", "You cannot disable your own account.", 409)
+    if existing["role_name"] == "Super Admin":
+        if not _is_super_admin(actor):
+            raise AdminAuthError(
+                "forbidden", "Only a Super Admin can disable a Super Admin account.", 403
+            )
+        if await count_active_super_admin_users(db, lock=True) <= 1:
+            return _error(
+                request, "protected_user", "The last active Super Admin cannot be disabled.", 409
+            )
     await update_admin_user(db, user_id, {"status": "disabled"})
+    await invalidate_admin_sessions(db, user_id)
     await write_audit_event(
         db, actor.user["id"], "users.disable", "user", user_id, "success", _request_id(request)
     )
     await db.commit()
-    return JSONResponse({"success": True, "message": "User deleted successfully.", "requestId": _request_id(request)})
+    return JSONResponse({"success": True, "message": "User disabled successfully.", "requestId": _request_id(request)})
 
 
 async def _edit_access(
@@ -228,6 +257,10 @@ async def _edit_access(
     existing = await find_admin_by_id(db, user_id)
     if existing is None:
         return _error(request, "not_found", "The requested user could not be found.", 404)
+    if existing["role_name"] == "Super Admin" and not _is_super_admin(actor):
+        raise AdminAuthError(
+            "forbidden", "Only a Super Admin can modify a Super Admin account.", 403
+        )
     if "group_ids" in body or "group_id" in body:
         if "groups.members.manage" not in actor.permissions:
             raise AdminAuthError("forbidden", "You do not have permission to assign group memberships.", 403)
@@ -244,17 +277,26 @@ async def _edit_access(
         if body["status"] == "disabled" and str(existing["id"]) == str(actor.user["id"]):
             return _error(request, "protected_user", "You cannot disable your own account.", 409)
         if body["status"] == "disabled" and existing["role_name"] == "Super Admin":
-            if await count_active_super_admin_users(db) <= 1:
+            if await count_active_super_admin_users(db, lock=True) <= 1:
                 return _error(request, "protected_user", "The last active Super Admin cannot be disabled.", 409)
         patch["status"] = body["status"]
     if not ("group_ids" in body or "group_id" in body or patch):
         raise AdminAuthError("validation", "No user access changes were supplied.", 422)
     user = await update_admin_user(db, user_id, patch) if patch else None
+    if patch.get("status") == "disabled":
+        await invalidate_admin_sessions(db, user_id)
     await write_audit_event(
         db, actor.user["id"], "users.access.update", "user", user_id, "success", _request_id(request)
     )
     await db.commit()
-    return JSONResponse({"success": True, "user": user or (await get_user_details(db, user_id))["user"], "requestId": _request_id(request)})
+    details = await get_user_details(db, user_id) if user is None else None
+    return JSONResponse(
+        {
+            "success": True,
+            "user": user or (details["user"] if details else None),
+            "requestId": _request_id(request),
+        }
+    )
 
 
 @router.patch("/editaccess/{user_id}")
@@ -275,7 +317,18 @@ async def edit_user(
     actor: Annotated[AdminContext, Depends(require_permission("users.update"))],
 ) -> Response:
     body = await _body(request)
-    patch = {"display_name": _text(body["display_name"], "Display name")} if "display_name" in body else {}
+    existing = await find_admin_by_id(db, user_id)
+    if existing is None:
+        return _error(request, "not_found", "The requested user could not be found.", 404)
+    if existing["role_name"] == "Super Admin" and not _is_super_admin(actor):
+        raise AdminAuthError(
+            "forbidden", "Only a Super Admin can modify a Super Admin account.", 403
+        )
+    patch = (
+        {"display_name": _text(body["display_name"], "Display name", max_length=150)}
+        if "display_name" in body
+        else {}
+    )
     if not patch:
         raise AdminAuthError("validation", "No user changes were supplied.", 422)
     user = await update_admin_user(db, user_id, patch)
@@ -319,8 +372,12 @@ async def create_group_endpoint(request: Request, db: Database, actor: Annotated
     description = body.get("description", "")
     if not isinstance(description, str):
         raise AdminAuthError("validation", "Description must be text.", 422)
+    if len(description.strip()) > 500:
+        raise AdminAuthError("validation", "Description must be 500 characters or fewer.", 422)
     try:
-        group = await create_group(db, _text(body.get("name"), "Group name"), description.strip())
+        group = await create_group(
+            db, _text(body.get("name"), "Group name", max_length=120), description.strip()
+        )
         await write_audit_event(db, actor.user["id"], "groups.create", "group", group["id"], "success", _request_id(request))
         await db.commit()
     except IntegrityError as error:
@@ -334,15 +391,38 @@ async def create_group_endpoint(request: Request, db: Database, actor: Annotated
 @router.patch("/editgroup/{group_id}")
 async def edit_group(request: Request, group_id: str, db: Database, actor: Annotated[AdminContext, Depends(require_permission("groups.update"))]) -> Response:
     body = await _body(request)
-    patch = {}
+    existing = await get_group(db, group_id)
+    if existing is None:
+        return _error(request, "not_found", "The requested group could not be found.", 404)
+    if existing["is_protected"]:
+        if "name" in body:
+            return _error(request, "protected_group", "The built-in group cannot be renamed.", 409)
+        if not _is_super_admin(actor):
+            raise AdminAuthError(
+                "forbidden", "Only a Super Admin can modify a protected system group.", 403
+            )
+    patch: dict[str, Any] = {}
     if "name" in body:
-        patch["name"] = _text(body["name"], "Group name")
+        patch["name"] = _text(body["name"], "Group name", max_length=120)
     if "description" in body:
-        patch["description"] = body["description"].strip() if isinstance(body["description"], str) else ""
-    group = await update_group(db, group_id, patch)
+        if not isinstance(body["description"], str):
+            raise AdminAuthError("validation", "Description must be text.", 422)
+        cleaned_desc = body["description"].strip()
+        if len(cleaned_desc) > 500:
+            raise AdminAuthError("validation", "Description must be 500 characters or fewer.", 422)
+        patch["description"] = cleaned_desc
+    if not patch:
+        raise AdminAuthError("validation", "No group changes were supplied.", 422)
+    try:
+        group = await update_group(db, existing["id"], patch)
+    except IntegrityError as error:
+        await db.rollback()
+        if is_unique_violation(error):
+            return _error(request, "conflict", "A group with that name already exists.", 409)
+        raise
     if group is None:
         return _error(request, "not_found", "The requested group could not be found.", 404)
-    await write_audit_event(db, actor.user["id"], "groups.update", "group", group_id, "success", _request_id(request))
+    await write_audit_event(db, actor.user["id"], "groups.update", "group", existing["id"], "success", _request_id(request))
     await db.commit()
     return JSONResponse({"success": True, "group": group, "requestId": _request_id(request)})
 
@@ -354,8 +434,8 @@ async def remove_group(request: Request, group_id: str, db: Database, actor: Ann
         return _error(request, "not_found", "The requested group could not be found.", 404)
     if group["is_protected"]:
         return _error(request, "protected_group", "The built-in group cannot be deleted.", 409)
-    await delete_group(db, group_id)
-    await write_audit_event(db, actor.user["id"], "groups.delete", "group", group_id, "success", _request_id(request))
+    await delete_group(db, group["id"])
+    await write_audit_event(db, actor.user["id"], "groups.delete", "group", group["id"], "success", _request_id(request))
     await db.commit()
     return JSONResponse({"success": True, "requestId": _request_id(request)})
 
@@ -366,30 +446,42 @@ async def group_permissions(request: Request, group_id: str, db: Database, _: An
     if group is None:
         return _error(request, "not_found", "The requested group could not be found.", 404)
     groups = await list_groups(db)
-    match = next(item for item in groups if item["id"] == group_id)
+    canonical_id = str(group["id"])
+    match = next((item for item in groups if item["id"] == canonical_id), None)
+    if match is None:
+        return _error(request, "not_found", "The requested group could not be found.", 404)
     return JSONResponse({"success": True, "permissions": match["permissions"], "requestId": _request_id(request)})
 
 
 @router.patch("/editpermissions/{group_id}")
 async def edit_permissions(request: Request, group_id: str, db: Database, actor: Annotated[AdminContext, Depends(require_permission("groups.permissions.manage"))]) -> Response:
-    if actor.user["role"]["name"] != "Super Admin":
+    if not _is_super_admin(actor):
         raise AdminAuthError("forbidden", "You do not have permission to modify group permissions.", 403)
     body = await _body(request)
     permissions = body.get("permissions")
-    if not isinstance(permissions, list) or not all(
-        isinstance(item, dict)
-        and isinstance(item.get("permissionKey"), str)
-        and item.get("effect") in {"allow", "deny"}
-        for item in permissions
+    if (
+        not isinstance(permissions, list)
+        or len(permissions) > 200
+        or not all(
+            isinstance(item, dict)
+            and isinstance(item.get("permissionKey"), str)
+            and item.get("effect") in {"allow", "deny"}
+            for item in permissions
+        )
     ):
-        raise AdminAuthError("validation", "Permissions must be an array.", 422)
+        raise AdminAuthError("validation", "Permissions must be a valid array.", 422)
     group = await get_group(db, group_id)
     if group is None:
         return _error(request, "not_found", "The requested group could not be found.", 404)
     if group["is_protected"]:
         return _error(request, "protected_group", "The built-in group permissions cannot be changed.", 409)
-    await replace_group_permissions(db, group_id, permissions)
-    await write_audit_event(db, actor.user["id"], "groups.permissions.manage", "group", group_id, "success", _request_id(request))
+    try:
+        await replace_group_permissions(db, group["id"], permissions)
+    except ValueError as error:
+        raise AdminAuthError(
+            "validation", "One or more permission keys are invalid or duplicated.", 422
+        ) from error
+    await write_audit_event(db, actor.user["id"], "groups.permissions.manage", "group", group["id"], "success", _request_id(request))
     await db.commit()
     return JSONResponse({"success": True, "requestId": _request_id(request)})
 
@@ -399,6 +491,10 @@ async def assign_group(request: Request, user_id: str, db: Database, actor: Anno
     existing_user = await find_admin_by_id(db, user_id)
     if existing_user is None:
         return _error(request, "not_found", "The requested user could not be found.", 404)
+    if existing_user["role_name"] == "Super Admin" and not _is_super_admin(actor):
+        raise AdminAuthError(
+            "forbidden", "Only a Super Admin can modify a Super Admin account.", 403
+        )
     body = await _body(request)
     try:
         group_id = str(UUID(body.get("group_id")))

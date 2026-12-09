@@ -1,12 +1,15 @@
+"use client";
+
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { PointerEvent } from "react";
-import { roomCategories, type Room } from "@/data/rooms";
+import Link from "next/link";
 import type { BookingDetails } from "@/home/components/Booking/BookingWidget";
-import { useRoomImages } from "@/hooks/useRoomImages";
-import type { RoomImage } from "@/types/roomImages";
+import { apiFetch } from "@/lib/api-client";
+import { safePublicImageUrl } from "@/lib/utils";
+import type { PublicRoomType } from "../../../../hotel_management/frontend/types/public";
 
 type RoomsPreviewProps = {
-  onBook?: (details?: BookingDetails) => void;
+  onBook?: (details?: BookingDetails, initialRoomId?: string) => void;
 };
 
 function setPanelTilt(element: HTMLElement, event: PointerEvent<HTMLElement>) {
@@ -20,37 +23,43 @@ function setPanelTilt(element: HTMLElement, event: PointerEvent<HTMLElement>) {
 
 function RoomPanel({
   room,
-  images,
   active,
   onSelect,
   onBook,
 }: {
-  room: Room;
-  images: RoomImage[];
+  room: PublicRoomType;
   active: boolean;
   onSelect: () => void;
-  onBook?: (details?: BookingDetails) => void;
+  onBook?: RoomsPreviewProps["onBook"];
 }) {
+  const safeImages = useMemo(
+    () =>
+      room.images.flatMap((image) => {
+        const url = safePublicImageUrl(image.url);
+        return url ? [{ ...image, url }] : [];
+      }),
+    [room.images],
+  );
   const [activeImageIndex, setActiveImageIndex] = useState(0);
-  const imageIds = images.map((image) => image.id).join("|");
+  const imageIds = safeImages.map((image) => image.id).join("|");
+  const safeImageIndex = safeImages.length > 0 ? activeImageIndex % safeImages.length : 0;
 
   useEffect(() => {
-    setActiveImageIndex(0);
-    if (images.length < 2 || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    if (safeImages.length < 2 || window.matchMedia("(prefers-reduced-motion: reduce)").matches)
+      return;
     const timer = window.setInterval(
-      () => setActiveImageIndex((current) => (current + 1) % images.length),
+      () => setActiveImageIndex((current) => (current + 1) % safeImages.length),
       6000,
     );
     return () => window.clearInterval(timer);
-  }, [imageIds, images.length]);
+  }, [imageIds, safeImages.length]);
 
   return (
     <article
       className={`editorial-carousel-item group relative min-h-[15rem] overflow-hidden border border-gold/40 bg-ink md:min-h-[20rem] ${active ? "editorial-carousel-item-active md:col-span-6 md:row-span-2" : "md:col-span-6"}`}
       data-active={active}
-      data-room-type={room.id}
+      data-room-type={room.slug}
       data-home-reveal
-      onMouseEnter={onSelect}
       onPointerMove={(event) => setPanelTilt(event.currentTarget, event)}
       onPointerLeave={(event) => {
         event.currentTarget.style.setProperty("--panel-rotate-x", "0deg");
@@ -60,29 +69,32 @@ function RoomPanel({
       <button
         type="button"
         onClick={onSelect}
-        onFocus={onSelect}
-        aria-label={`Show ${room.name}, ${room.category}`}
+        aria-label={`Show ${room.name}`}
         aria-pressed={active}
         className="absolute inset-0 z-10 cursor-pointer"
       />
-      {images.map((image, index) => (
-        <img
-          key={image.id}
-          src={image.url}
-          alt={image.altText}
-          loading={active && index === activeImageIndex ? "eager" : "lazy"}
-          fetchPriority={active && index === activeImageIndex ? "high" : "auto"}
-          width="1200"
-          height="800"
-          aria-hidden={index !== activeImageIndex}
-          className={`absolute inset-0 size-full object-cover object-center transition-[opacity,transform] duration-[1200ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
-            index === activeImageIndex ? "opacity-100" : "opacity-0"
-          }`}
-        />
-      ))}
+      {safeImages.length ? (
+        safeImages.map((image, index) => (
+          <img
+            key={image.id}
+            src={image.url}
+            alt={image.altText}
+            loading={active && index === safeImageIndex ? "eager" : "lazy"}
+            fetchPriority={active && index === safeImageIndex ? "high" : "auto"}
+            width="1200"
+            height="800"
+            aria-hidden={index !== safeImageIndex}
+            className={`absolute inset-0 size-full object-cover object-center transition-[opacity,transform] duration-[1200ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
+              index === safeImageIndex ? "opacity-100" : "opacity-0"
+            }`}
+          />
+        ))
+      ) : (
+        <div className="absolute inset-0 bg-[radial-gradient(circle_at_75%_35%,rgba(207,140,85,0.18),transparent_34%),linear-gradient(120deg,#051838_0%,#051838_100%)]" />
+      )}
       <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-ink/90 via-ink/15 to-transparent" />
       <div className="pointer-events-none absolute inset-x-6 bottom-6 z-20 md:inset-x-8 md:bottom-8">
-        <p className="eyebrow text-gold">{room.category}</p>
+        <p className="eyebrow text-gold">Up to {room.max_occupancy} guests</p>
         <h3
           className={`mt-2 font-display leading-none text-[var(--color-ivory)] ${
             active ? "text-5xl md:text-7xl" : "text-4xl"
@@ -100,24 +112,27 @@ function RoomPanel({
           </p>
           <div className="mt-4 flex flex-wrap gap-x-4 gap-y-2 text-cream/80">
             {room.amenities.map((amenity) => (
-              <span key={amenity} className="editorial-panel-copy eyebrow text-[0.62rem]">
-                {amenity}
+              <span key={amenity.id} className="editorial-panel-copy eyebrow text-[0.62rem]">
+                {amenity.name}
               </span>
             ))}
+            {room.bed_configuration ? (
+              <span className="editorial-panel-copy eyebrow text-[0.62rem]">
+                {room.bed_configuration}
+              </span>
+            ) : null}
           </div>
           <div className="pointer-events-auto mt-5 flex flex-wrap items-center gap-4">
-            <a
-              href={room.detailsUrl}
-              target="_blank"
-              rel="noreferrer"
+            <Link
+              href={`/rooms#room-${room.slug}`}
               className="editorial-panel-button luxury-button-ghost px-4 py-2"
             >
               Room details
-            </a>
+            </Link>
             {onBook ? (
               <button
                 type="button"
-                onClick={() => onBook()}
+                onClick={() => onBook(undefined, room.id)}
                 className="luxury-button luxury-button-hover px-4 py-2"
               >
                 Book this room
@@ -131,21 +146,47 @@ function RoomPanel({
 }
 
 export function RoomsPreview({ onBook }: RoomsPreviewProps) {
+  const [rooms, setRooms] = useState<PublicRoomType[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
   const swipeStart = useRef<number | null>(null);
-  const { images } = useRoomImages("homepage");
-  const orderedRooms = useMemo(
-    () => [
-      roomCategories[activeIndex]!,
-      ...roomCategories.filter((_, index) => index !== activeIndex),
-    ],
-    [activeIndex],
-  );
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void apiFetch("/hotel/public/rooms", { signal: controller.signal, silent: true })
+      .then(async (response) => {
+        const payload = (await response.json().catch(() => ({}))) as {
+          detail?: string;
+          error?: { message?: string };
+          rooms?: PublicRoomType[];
+        };
+        if (!response.ok) {
+          throw new Error(
+            payload.detail ?? payload.error?.message ?? "Room types could not be loaded.",
+          );
+        }
+        setRooms(payload.rooms ?? []);
+      })
+      .catch((reason: unknown) => {
+        if (controller.signal.aborted) return;
+        setError(reason instanceof Error ? reason.message : "Room types could not be loaded.");
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, []);
+
+  const orderedRooms = useMemo(() => {
+    if (!rooms.length) return [];
+    const activeRoom = rooms[activeIndex] ?? rooms[0];
+    return activeRoom ? [activeRoom, ...rooms.filter((_, index) => index !== activeIndex)] : [];
+  }, [activeIndex, rooms]);
 
   const changeBy = (direction: number) => {
-    setActiveIndex(
-      (current) => (current + direction + roomCategories.length) % roomCategories.length,
-    );
+    if (!rooms.length) return;
+    setActiveIndex((current) => (current + direction + rooms.length) % rooms.length);
   };
 
   return (
@@ -155,69 +196,92 @@ export function RoomsPreview({ onBook }: RoomsPreviewProps) {
           className="max-w-4xl font-display text-[clamp(2.8rem,7vw,6rem)] leading-[0.86] tracking-[-0.02em] text-cream"
           data-home-reveal
         >
-          Luxury rooms <span className="italic text-gold">&amp; suites</span>
+          Rooms <span className="italic text-gold">&amp; suites</span>
         </h2>
         <p className="mt-7 max-w-lg text-sm leading-relaxed text-muted-foreground" data-home-reveal>
-          Five considered spaces, each with its own rhythm, proportion and point of view.
+          Browse active room types and their current facilities.
         </p>
-        <div
-          role="region"
-          aria-roledescription="carousel"
-          className="editorial-carousel editorial-carousel-rooms mt-12 grid gap-3 md:auto-rows-[minmax(12rem,1fr)] md:grid-cols-12 md:gap-4"
-          onPointerDown={(event) => {
-            if (event.pointerType === "touch") swipeStart.current = event.clientX;
-          }}
-          onPointerUp={(event) => {
-            if (swipeStart.current === null) return;
-            const distance = event.clientX - swipeStart.current;
-            swipeStart.current = null;
-            if (Math.abs(distance) > 40) changeBy(distance < 0 ? 1 : -1);
-          }}
-          onKeyDown={(event) => {
-            if (event.key === "ArrowRight") changeBy(1);
-            if (event.key === "ArrowLeft") changeBy(-1);
-          }}
-          tabIndex={0}
-          aria-label="Room showcase"
-        >
-          {orderedRooms.map((room) => (
-            <RoomPanel
-              key={room.id}
-              room={room}
-              images={images.filter((image) => image.roomType === room.id)}
-              active={room.id === roomCategories[activeIndex]?.id}
-              onSelect={() =>
-                setActiveIndex(roomCategories.findIndex((item) => item.id === room.id))
-              }
-              {...(onBook ? { onBook } : {})}
-            />
-          ))}
-        </div>
-        <div className="mt-6 flex items-center justify-between border-t border-gold/40 pt-4">
-          <p className="eyebrow">
-            0{activeIndex + 1} / 05 · {roomCategories[activeIndex]?.category}
+        {loading ? (
+          <p
+            role="status"
+            className="mt-12 rounded-lg border border-gold/40 p-6 text-sm text-cream"
+          >
+            Loading available room types...
           </p>
-          <div role="group" className="flex gap-1" aria-label="Room selection">
-            {roomCategories.map((room, index) => (
-              <button
-                key={room.id}
-                type="button"
-                onClick={() => setActiveIndex(index)}
-                onFocus={() => setActiveIndex(index)}
-                aria-label={`Select ${room.name}`}
-                aria-pressed={activeIndex === index}
-                className="flex size-6 items-center justify-center rounded-full"
-              >
-                <span
-                  aria-hidden="true"
-                  className={`size-2 rounded-full border border-gold transition-colors ${
-                    activeIndex === index ? "bg-gold" : "bg-transparent"
-                  }`}
+        ) : error ? (
+          <p
+            role="alert"
+            className="mt-12 rounded-lg border border-red-700/35 bg-red-50/75 p-6 text-sm text-red-900"
+          >
+            {error}{" "}
+            <Link href="/rooms#rooms" className="font-semibold underline underline-offset-4">
+              View Rooms
+            </Link>
+          </p>
+        ) : rooms.length === 0 ? (
+          <p className="mt-12 rounded-lg border border-gold/40 p-6 text-sm text-cream">
+            No public room types are currently available.
+          </p>
+        ) : (
+          <>
+            <div
+              role="region"
+              aria-roledescription="carousel"
+              className="editorial-carousel editorial-carousel-rooms mt-12 grid gap-3 md:auto-rows-[minmax(12rem,1fr)] md:grid-cols-12 md:gap-4"
+              onPointerDown={(event) => {
+                if (event.pointerType === "touch") swipeStart.current = event.clientX;
+              }}
+              onPointerUp={(event) => {
+                if (swipeStart.current === null) return;
+                const distance = event.clientX - swipeStart.current;
+                swipeStart.current = null;
+                if (Math.abs(distance) > 40) changeBy(distance < 0 ? 1 : -1);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "ArrowRight") changeBy(1);
+                if (event.key === "ArrowLeft") changeBy(-1);
+              }}
+              tabIndex={0}
+              aria-label="Room showcase"
+            >
+              {orderedRooms.map((room) => (
+                <RoomPanel
+                  key={room.id}
+                  room={room}
+                  active={room.id === rooms[activeIndex]?.id}
+                  onSelect={() => setActiveIndex(rooms.findIndex((item) => item.id === room.id))}
+                  {...(onBook ? { onBook } : {})}
                 />
-              </button>
-            ))}
-          </div>
-        </div>
+              ))}
+            </div>
+            <div className="mt-6 flex items-center justify-between border-t border-gold/40 pt-4">
+              <p className="eyebrow">
+                {String(activeIndex + 1).padStart(2, "0")} / {String(rooms.length).padStart(2, "0")}{" "}
+                · {rooms[activeIndex]?.max_occupancy} guests
+              </p>
+              <div role="group" className="flex gap-1" aria-label="Room selection">
+                {rooms.map((room, index) => (
+                  <button
+                    key={room.id}
+                    type="button"
+                    onClick={() => setActiveIndex(index)}
+                    onFocus={() => setActiveIndex(index)}
+                    aria-label={`Select ${room.name}`}
+                    aria-pressed={activeIndex === index}
+                    className="flex size-6 items-center justify-center rounded-full"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`size-2 rounded-full border border-gold transition-colors ${
+                        activeIndex === index ? "bg-gold" : "bg-transparent"
+                      }`}
+                    />
+                  </button>
+                ))}
+              </div>
+            </div>
+          </>
+        )}
       </div>
     </section>
   );

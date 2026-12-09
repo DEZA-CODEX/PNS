@@ -14,14 +14,27 @@ export function useRoomImageLibrary(apiEndpoint = "/images/rooms") {
 
   useEffect(() => {
     let mounted = true;
+    let lastSignature = "";
     const load = () => {
       void roomImageRepository
         .listImages(apiEndpoint)
         .then((result) => {
           if (!mounted) return;
-          setImages(result.images);
-          setWarnings(result.warnings);
-          setError(null);
+          const loadFailed =
+            result.images.length === 0 &&
+            result.warnings.some((warning) => warning.includes("could not be loaded"));
+          if (loadFailed) {
+            setWarnings(result.warnings);
+            setError(result.warnings[0] ?? "Room images could not be loaded.");
+            return;
+          }
+          const signature = JSON.stringify([result.images, result.warnings]);
+          if (signature !== lastSignature) {
+            lastSignature = signature;
+            setImages(result.images);
+            setWarnings(result.warnings);
+          }
+          setError((current) => (current === null ? current : null));
         })
         .catch((reason: unknown) => {
           if (!mounted) return;
@@ -29,24 +42,27 @@ export function useRoomImageLibrary(apiEndpoint = "/images/rooms") {
         });
     };
 
+    const refreshAndLoad = () => {
+      void (
+        apiEndpoint === "/images/homepage" ? refreshHomepageImages() : refreshSectionImages("room")
+      ).then(
+        () => load(),
+        () => undefined,
+      );
+    };
+
     load();
-    const intervalId = window.setInterval(load, 15000);
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === "visible") refreshAndLoad();
+    }, 60_000);
     const unsubscribe = roomImageRepository.subscribe(load);
     const onManagedImagesChanged = (event: Event) => {
       const collection = (event as CustomEvent<{ collection?: string }>).detail?.collection;
       if (!collection || collection === "room") {
-        void (
-          apiEndpoint === "/images/homepage"
-            ? refreshHomepageImages()
-            : refreshSectionImages("room")
-        ).then(() => load());
+        refreshAndLoad();
       }
     };
-    const onFocus = () => {
-      void (
-        apiEndpoint === "/images/homepage" ? refreshHomepageImages() : refreshSectionImages("room")
-      ).then(() => load());
-    };
+    const onFocus = () => refreshAndLoad();
     window.addEventListener("pns-managed-images-changed", onManagedImagesChanged);
     window.addEventListener("focus", onFocus);
     return () => {

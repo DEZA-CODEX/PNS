@@ -8,6 +8,7 @@ export default function sitemap(): MetadataRoute.Sitemap {
     "/about-us",
     "/rooms",
     "/dining",
+    "/banquet",
     "/gallery",
     "/contact",
     "/privacy-policy",

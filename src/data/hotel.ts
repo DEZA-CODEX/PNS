@@ -1,36 +1,4 @@
-import roomDeluxe from "@/assets/room-deluxe.jpg";
-import roomSuite from "@/assets/room-suite.jpg";
-import roomPremier from "@/assets/room-premier.jpg";
 import eventsBanquet from "@/assets/events-banquet.jpg";
-
-export const rooms = [
-  {
-    id: "deluxe",
-    name: "Deluxe Room",
-    image: roomDeluxe.src,
-    size: "280 sq.ft",
-    detail:
-      "Warm interiors, plush bedding and a quiet corner to unwind after a long day in Vellore.",
-    amenities: ["King bed", "Rain shower", "Smart TV", "24/7 service"],
-  },
-  {
-    id: "premier",
-    name: "Premier Room",
-    image: roomPremier.src,
-    size: "340 sq.ft",
-    detail:
-      "Floor-to-ceiling windows framing the city skyline at dusk, with a dedicated work desk.",
-    amenities: ["City view", "Work desk", "Mini bar", "Lounge access"],
-  },
-  {
-    id: "suite",
-    name: "Nakshatra Suite",
-    image: roomSuite.src,
-    size: "520 sq.ft",
-    detail: "A separate living lounge, curated lighting and space enough for family or long stays.",
-    amenities: ["Living lounge", "Butler service", "Breakfast", "Late checkout"],
-  },
-];
 
 export const dining = [
   {
@@ -70,7 +38,7 @@ export const nearby = [
   { place: "CMC Vellore", distance: "2.4 km" },
   { place: "VIT University", distance: "8.1 km" },
   { place: "Vellore Fort", distance: "6.9 km" },
-  { place: "Golden Temple, Sripuram", distance: "20.0km" },
+  { place: "Golden Temple, Sripuram", distance: "20.0 km" },
 ];
 
 export const eventsImage = eventsBanquet.src;

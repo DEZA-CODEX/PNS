@@ -11,6 +11,7 @@ from app.services.converter_service import ConverterImageError, convert_image
 from app.services.converter_storage import (
     ConverterStorageError,
     sync_cleanup_orphans,
+    sync_delete_original,
     sync_get_batch,
     sync_get_file,
     sync_get_original,
@@ -73,6 +74,7 @@ def _update_batch_items(batch_id: str, items: list[dict[str, Any]], **updates: A
     default_retry_delay=5,
 )
 def convert_image_batch(task: Any, batch_id: str) -> dict[str, Any]:
+    should_release = True
     try:
         batch = sync_get_batch(batch_id)
         if batch is None:
@@ -81,7 +83,9 @@ def convert_image_batch(task: Any, batch_id: str) -> dict[str, Any]:
             return {"batch_id": batch_id, "status": "cancelled"}
 
         items = list(batch.get("items", []))
-        sync_update_batch(batch_id, {"status": "processing", "current_index": None})
+        updated_batch = sync_update_batch(batch_id, {"status": "processing", "current_index": None})
+        if updated_batch.get("status") == "cancelled":
+            return {"batch_id": batch_id, "status": "cancelled"}
         for index, file_id_value in enumerate(batch.get("file_ids", [])):
             file_id = str(file_id_value)
             latest_batch = sync_get_batch(batch_id)
@@ -129,28 +133,35 @@ def convert_image_batch(task: Any, batch_id: str) -> dict[str, Any]:
                 )
                 sync_update_file(batch_id, file_id, _item_view(item))
             else:
+                after_convert_batch = sync_get_batch(batch_id)
+                if after_convert_batch is None or after_convert_batch.get("status") == "cancelled":
+                    return {"batch_id": batch_id, "status": "cancelled"}
+                original_len = int(item.get("original_size") or len(original))
+                reduction_bytes = original_len - len(converted)
+                reduction_percent = (
+                    round((reduction_bytes * 100 / original_len), 1) if original_len > 0 else 0.0
+                )
                 item.update(
                     {
                         "status": "completed",
                         "converted_size": len(converted),
-                        "reduction_bytes": int(item.get("original_size") or len(original))
-                        - len(converted),
-                        "reduction_percent": round(
-                            (
-                                (int(item.get("original_size") or len(original)) - len(converted))
-                                * 100
-                                / int(item.get("original_size") or len(original))
-                            ),
-                            1,
-                        ),
+                        "reduction_bytes": reduction_bytes,
+                        "reduction_percent": reduction_percent,
                         "error": None,
                     }
                 )
                 sync_save_result(batch_id, file_id, _item_view(item), converted)
+            try:
+                sync_delete_original(batch_id, file_id)
+            except ConverterStorageError:
+                logger.warning("Could not delete original key for %s/%s.", batch_id, file_id)
             _update_batch_items(batch_id, items, current_index=index, processed=index + 1)
 
+        latest_before_complete = sync_get_batch(batch_id)
+        if latest_before_complete is None or latest_before_complete.get("status") == "cancelled":
+            return {"batch_id": batch_id, "status": "cancelled"}
         final_summary = _summary(items)
-        sync_update_batch(
+        final_batch = sync_update_batch(
             batch_id,
             {
                 "status": "completed",
@@ -160,15 +171,24 @@ def convert_image_batch(task: Any, batch_id: str) -> dict[str, Any]:
                 "items": [_item_view(item) for item in items],
             },
         )
-        sync_release_active_batch(batch_id)
+        if final_batch.get("status") == "cancelled":
+            return {"batch_id": batch_id, "status": "cancelled"}
         return {"batch_id": batch_id, "status": "completed", **final_summary}
     except ConverterStorageError as error:
         logger.warning("Converter batch %s storage failure; retrying.", batch_id)
         try:
+            should_release = False
             raise task.retry(exc=error, countdown=min(60, 5 * (task.request.retries + 1)))
         except MaxRetriesExceededError:
+            should_release = True
             logger.error("Converter batch %s exhausted storage retries.", batch_id)
             raise
+    finally:
+        if should_release:
+            try:
+                sync_release_active_batch(batch_id)
+            except ConverterStorageError:
+                logger.warning("Could not release active converter batch %s.", batch_id)
 
 
 @celery_app.task(

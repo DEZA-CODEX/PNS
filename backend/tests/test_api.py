@@ -391,7 +391,8 @@ def test_configured_redis_failure_is_reported_safely(
 
     settings = Settings(
         _env_file=None,
-        redis_url="redis://user:password@redis.example/0",
+        upstash_redis_rest_url="https://redis.example",
+        upstash_redis_rest_token="secret-rest-token",
     )
     monkeypatch.setattr(diagnostics, "get_settings", lambda: settings)
 
@@ -424,16 +425,22 @@ def test_diagnostics_settings_validate_public_urls_and_timeout() -> None:
 
 
 def test_database_url_for_asyncpg_supports_direct_supabase_settings() -> None:
+    from app.core.config import asyncpg_connect_args
+
     url = (
         "postgresql://postgres.abc:super-secret-pass@db.abc.supabase.co:5432/postgres"
-        "?sslmode=require&pgbouncer=true&application_name=pns"
+        "?sslmode=require&pgbouncer=true&application_name=pns&connect_timeout=7"
     )
     normalized = database_url_for_asyncpg(url)
     assert normalized.startswith("postgresql+asyncpg://postgres.abc:super-secret-pass@db.abc.supabase.co:5432/postgres")
     assert "ssl=require" in normalized
     assert "pgbouncer=" not in normalized
-    assert "application_name=pns" in normalized
+    assert "application_name=" not in normalized
+    assert "connect_timeout=" not in normalized
     assert "super-secret-pass" in normalized
+    connect_args = asyncpg_connect_args(url)
+    assert connect_args["server_settings"]["application_name"] == "pns"
+    assert connect_args["timeout"] == 7.0
 
 
 def test_database_network_probe_sanitizes_dns_failures() -> None:
@@ -813,16 +820,25 @@ def test_admin_routes_reject_missing_session_and_test_tokens(
     assert response.json()["error"]["code"] == "unauthorized"
 
 
-def test_celery_connectivity_test_requires_jobs_read_and_publishes_to_maintenance(
+def test_celery_connectivity_test_requires_jobs_create_and_publishes_to_maintenance(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from app.api.v1 import admin_jobs as admin_jobs_api
     from app.core.dependencies import optional_admin_context
 
-    context = AdminContext(
+    readonly_context = AdminContext(
         user={"id": "admin-id", "email": "admin@example.com"},
         permissions=frozenset({"jobs.read"}),
+        request_id="request-readonly",
+    )
+    fastapi_app.dependency_overrides[optional_admin_context] = lambda: readonly_context
+    denied = client.post("/api/v1/admin/jobs/diagnostics/celery")
+    assert denied.status_code == 403
+
+    context = AdminContext(
+        user={"id": "admin-id", "email": "admin@example.com"},
+        permissions=frozenset({"jobs.create"}),
         request_id="request-test",
     )
     fastapi_app.dependency_overrides[optional_admin_context] = lambda: context

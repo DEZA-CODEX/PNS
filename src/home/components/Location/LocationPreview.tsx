@@ -1,3 +1,4 @@
+import { HOTEL_CONTACT } from "@/data/contact";
 import { hotel, nearbyPlaces } from "@/home/data/homeData";
 export function LocationPreview() {
   return (
@@ -11,9 +12,9 @@ export function LocationPreview() {
             {hotel.address}
           </p>
           <a
-            href="https://maps.google.com/?q=Hotel+PNS+Nakshatra+Vellore"
+            href={HOTEL_CONTACT.mapsShareUrl}
             target="_blank"
-            rel="noreferrer"
+            rel="noopener noreferrer"
             className="text-link mt-8"
           >
             Get directions

@@ -2,15 +2,27 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import io
 import os
 import sys
 from pathlib import Path, PurePosixPath
 
+from PIL import Image, UnidentifiedImageError
 from sqlalchemy import text
 
 from app.core.config import get_settings
 from app.core.database import get_engine
 from app.core.security import hash_password
+
+_FORMAT_TO_MIME = {
+    "WEBP": "image/webp",
+    "JPEG": "image/jpeg",
+    "PNG": "image/png",
+    "GIF": "image/gif",
+    "AVIF": "image/avif",
+    "BMP": "image/bmp",
+    "TIFF": "image/tiff",
+}
 
 
 async def _database():
@@ -36,6 +48,14 @@ async def bootstrap_superadmin() -> None:
         if existing.first():
             print("Super Admin already exists; no password was changed.")
             return
+        existing_user = await connection.execute(
+            text("SELECT id FROM public.admin_users WHERE lower(email) = :email LIMIT 1"),
+            {"email": email},
+        )
+        if existing_user.first():
+            raise RuntimeError(
+                "An admin_users account with that email already exists; refuse to silently promote it during bootstrap."
+            )
         await connection.execute(
             text(
                 """
@@ -89,15 +109,27 @@ async def migrate_image_files(upload_root: Path) -> None:
                 raise RuntimeError(f"Could not read legacy image for database row {row['id']}.") from error
             if not data:
                 raise RuntimeError(f"Legacy image for database row {row['id']} is empty.")
+            try:
+                with Image.open(io.BytesIO(data)) as image:
+                    detected_format = (image.format or "").upper()
+            except (UnidentifiedImageError, OSError) as error:
+                raise RuntimeError(
+                    f"Legacy image for database row {row['id']} is not a valid image."
+                ) from error
+            content_type = _FORMAT_TO_MIME.get(detected_format)
+            if content_type is None:
+                raise RuntimeError(
+                    f"Legacy image for database row {row['id']} uses unsupported format {detected_format!r}."
+                )
             await connection.execute(
                 text(
                     """
                     UPDATE public.managed_images
-                       SET image_data = :image_data, content_type = 'image/webp'
+                       SET image_data = :image_data, content_type = :content_type
                      WHERE id = :image_id AND image_data IS NULL
                     """
                 ),
-                {"image_data": data, "image_id": row["id"]},
+                {"image_data": data, "content_type": content_type, "image_id": row["id"]},
             )
             migrated += 1
     print(f"Migrated {migrated} uploaded image(s) into PostgreSQL; source files were retained.")

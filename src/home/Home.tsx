@@ -1,7 +1,6 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import Lenis from "lenis";
 import { Navbar } from "@/components/Navbar";
 import { BookingPanel } from "@/components/BookingPanel";
 import { ContactPanel } from "@/components/ContactPanel";
@@ -20,6 +19,7 @@ import { LocationPreview } from "@/home/components/Location/LocationPreview";
 
 export function Home({ contactOpen = false }: { contactOpen?: boolean }) {
   const [booking, setBooking] = useState(false);
+  const [initialRoomId, setInitialRoomId] = useState<string | undefined>();
   const [contact, setContact] = useState(contactOpen);
   const [bookingDetails, setBookingDetails] = useState<BookingDetails>({
     roomTypes: [],
@@ -32,29 +32,26 @@ export function Home({ contactOpen = false }: { contactOpen?: boolean }) {
     travelingWithPets: false,
   });
   const root = useRef<HTMLElement>(null);
-  const openBooking = useCallback((details?: BookingDetails) => {
-    if (details) setBookingDetails(details);
+  const openBooking = useCallback((details?: BookingDetails, roomId?: string) => {
+    if (details && Array.isArray(details.roomTypes)) {
+      setBookingDetails(details);
+    }
+    setInitialRoomId(roomId);
     setBooking(true);
   }, []);
+  const handleBookClick = useCallback(() => {
+    openBooking();
+  }, [openBooking]);
   useEffect(() => {
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     const cleanup = root.current ? setupHomeAnimations(root.current) : undefined;
-    const lenis = new Lenis({ duration: 1.2, smoothWheel: true });
-    let raf = 0;
-    const loop = (time: number) => {
-      lenis.raf(time);
-      raf = requestAnimationFrame(loop);
-    };
-    raf = requestAnimationFrame(loop);
     return () => {
       cleanup?.();
-      cancelAnimationFrame(raf);
-      lenis.destroy();
     };
   }, []);
   return (
     <>
-      <Navbar onBook={openBooking} />
+      <Navbar onBook={handleBookClick} />
       <main ref={root} className="readable-content relative">
         <Hero onBook={openBooking} />
         <AboutPreview />
@@ -65,9 +62,16 @@ export function Home({ contactOpen = false }: { contactOpen?: boolean }) {
         <GalleryPreview />
         <Testimonials />
         <LocationPreview />
-        <Footer onBook={openBooking} />
       </main>
-      <BookingPanel open={booking} details={bookingDetails} onClose={() => setBooking(false)} />
+      <div className="readable-content">
+        <Footer onBook={handleBookClick} />
+      </div>
+      <BookingPanel
+        open={booking}
+        details={bookingDetails}
+        initialRoomId={initialRoomId}
+        onClose={() => setBooking(false)}
+      />
       <ContactPanel open={contact} onClose={() => setContact(false)} />
     </>
   );

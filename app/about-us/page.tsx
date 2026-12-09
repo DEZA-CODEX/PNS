@@ -3,7 +3,7 @@ import { createPageMetadata } from "@/lib/seo";
 
 export const metadata = createPageMetadata({
   title: "About Us",
-  description: "Discover Hotel PNS Nakshatra and its hospitality in Vellore.",
+  description: "Discover Hotel PNS Nakshatra and its hotel experience in Vellore.",
   path: "/about-us",
 });
 

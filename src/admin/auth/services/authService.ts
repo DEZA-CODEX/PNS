@@ -32,13 +32,18 @@ export const authService = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
-    const body = (await response.json()) as {
+    const body = (await response.json().catch(() => ({}))) as {
       success?: boolean;
       user?: AuthApiResult["user"];
+      detail?: string;
       error?: { message?: string };
     };
-    if (!response.ok)
-      return { success: false, message: body.error?.message ?? "Invalid email or password." };
+    if (!response.ok) {
+      return {
+        success: false,
+        message: body.error?.message ?? body.detail ?? "Invalid email or password.",
+      };
+    }
     return body.user
       ? { success: true, user: body.user, message: "Signed in successfully." }
       : { success: true, message: "Signed in successfully." };
@@ -60,15 +65,14 @@ export const authService = {
   },
 
   async requestPasswordReset(email: string): Promise<AuthApiResult> {
-    await new Promise((resolve) => window.setTimeout(resolve, 450));
-
     if (!isValidEmail(email)) {
       return { success: false, message: "Please enter a valid email address." };
     }
 
     return {
-      success: true,
-      message: "If this account is registered, a reset link will be sent to your email.",
+      success: false,
+      message:
+        "Self-service password resets are disabled. Please contact a Super Admin to reset your password.",
     };
   },
 };
