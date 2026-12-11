@@ -18,7 +18,7 @@ from pydantic import (
 
 from app.core.config import get_settings
 from app.services.image_service import is_safe_public_image_url
-from hotel_management.backend.services.hotel_pricing import (
+from hotel_management.services.hotel_pricing import (
     MAX_BANQUET_DAYS,
     MAX_STAY_NIGHTS,
     get_hotel_timezone,

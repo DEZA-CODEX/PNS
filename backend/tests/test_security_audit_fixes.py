@@ -18,8 +18,8 @@ from app.core.security import hash_password, verify_password
 from app.main import app, fastapi_app
 from app.repositories.admin_repository import _user_row, escape_ilike, public_user
 from app.services.image_service import is_safe_public_image_url
-from hotel_management.backend.api.hotel import _serialize_row
-from hotel_management.backend.services.hotel_pricing import (
+from hotel_management.api.hotel import _serialize_row
+from hotel_management.services.hotel_pricing import (
     calculate_banquet_quote,
     calculate_room_quote,
 )

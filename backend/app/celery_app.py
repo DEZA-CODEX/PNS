@@ -57,7 +57,7 @@ celery_app = Celery(
     include=[
         "app.tasks.jobs",
         "app.tasks.converter_tasks",
-        "hotel_management.backend.tasks",
+        "hotel_management.tasks",
     ],
 )
 celery_app.conf.update(

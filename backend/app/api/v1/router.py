@@ -10,8 +10,8 @@ from app.api.v1.images import router as images_router
 from app.api.v1.rooms import router as rooms_router
 from app.api.v1.API.homepage import router as homepage_router
 from app.api.v1.userpage import router as userpage_router
-from hotel_management.backend.api.hotel import router as hotel_router
-from hotel_management.backend.api.hotel_admin_catalog import router as hotel_admin_catalog_router
+from hotel_management.api.hotel import router as hotel_router
+from hotel_management.api.hotel_admin_catalog import router as hotel_admin_catalog_router
 
 router = APIRouter()
 router.include_router(admin_router, prefix="/admin", tags=["admin"])

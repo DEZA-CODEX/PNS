@@ -8,13 +8,13 @@
 - **Image storage:** Existing server-side Supabase Storage helpers and image processing service.
 - **Background jobs:** Existing Redis/Celery application and maintenance queue.
 
-Hotel code is centralized here where framework boundaries allow it. Next.js route adapters, shared admin dashboard code, FastAPI router registration, Celery configuration, Supabase migration discovery, and shared backend tests remain in their framework-required locations; those locations are listed below.
+Hotel frontend code is centralized here where framework boundaries allow it. Backend modules live under `backend/hotel_management/`; Next.js route adapters, shared admin dashboard code, FastAPI router registration, Celery configuration, Supabase migration discovery, and shared backend tests remain in their framework-required locations.
 
 ## Module structure
 
 ```text
-hotel_management/
-  backend/
+backend/
+  hotel_management/
     api/
       hotel.py
       hotel_admin_catalog.py
@@ -22,6 +22,7 @@ hotel_management/
       hotel.py
       hotel_admin.py
     tasks.py
+hotel_management/
   frontend/
     admin/
       HotelManagement.tsx

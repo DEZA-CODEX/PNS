@@ -24,7 +24,7 @@ from app.core.rate_limit import (
 from app.repositories.admin_repository import escape_ilike, write_audit_event
 from app.services.image_service import process_image_upload
 from app.services.image_storage import delete_object, get_object, resolve_object_url, upload_object
-from hotel_management.backend.schemas.hotel import (
+from hotel_management.schemas.hotel import (
     BanquetBlockPayload,
     BanquetEnquiryPayload,
     BanquetHallPatch,
@@ -40,7 +40,7 @@ from hotel_management.backend.schemas.hotel import (
     RoomTypePatch,
     RoomTypePayload,
 )
-from hotel_management.backend.services.hotel_pricing import (
+from hotel_management.services.hotel_pricing import (
     calculate_banquet_quote,
     calculate_room_quote,
     get_hotel_timezone,

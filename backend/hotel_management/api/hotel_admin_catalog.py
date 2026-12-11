@@ -17,7 +17,7 @@ from app.core.database import _is_connectivity_error, get_db_session
 from app.core.dependencies import AdminContext, require_permission
 from app.core.exceptions import ServiceUnavailableError
 from app.repositories.admin_repository import write_audit_event
-from hotel_management.backend.schemas.hotel_admin import (
+from hotel_management.schemas.hotel_admin import (
     BanquetPackagePatch,
     BanquetPackagePayload,
     BanquetRatePlanPatch,

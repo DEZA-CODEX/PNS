@@ -19,7 +19,7 @@ from app.core.config import Settings
 from app.services import worker_database
 from app.services.worker_database import _sync_database_url
 from app.tasks.converter_tasks import cleanup_converter_batches, convert_image_batch
-from hotel_management.backend.tasks import expire_hotel_booking_holds
+from hotel_management.tasks import expire_hotel_booking_holds
 from app.tasks.jobs import (
     _invalidate_cached_image_keys,
     celery_connectivity_test,

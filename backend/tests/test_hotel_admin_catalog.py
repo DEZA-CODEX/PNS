@@ -8,8 +8,8 @@ from pydantic import ValidationError
 
 from app.core.admin_types import ADMIN_PERMISSIONS
 from app.main import fastapi_app
-from hotel_management.backend.api.hotel_admin_catalog import router as hotel_admin_catalog_router
-from hotel_management.backend.schemas.hotel_admin import (
+from hotel_management.api.hotel_admin_catalog import router as hotel_admin_catalog_router
+from hotel_management.schemas.hotel_admin import (
     BanquetRatePlanPayload,
     DailyRatePayload,
     RoomRatePlanPayload,

@@ -21,8 +21,8 @@
 
 ### Backend
 
-- Add Hotel public and protected modules under `hotel_management/backend/api/` for catalogue, quote, availability, and booking operations.
-- Add Hotel schemas and services under `hotel_management/backend/schemas/` and `hotel_management/backend/services/`; use the existing async session and audit conventions.
+- Add Hotel public and protected modules under `backend/hotel_management/api/` for catalogue, quote, availability, and booking operations.
+- Add Hotel schemas and services under `backend/hotel_management/schemas/` and `backend/hotel_management/services/`; use the existing async session and audit conventions.
 - Register the new routers in `backend/app/api/v1/router.py` without changing existing image/content routes.
 - Extend `backend/app/core/admin_types.py`, the existing permission migration catalog, and frontend admin permission typing.
 - Extend the existing Hotel migrations with missing room details only if necessary; keep banquet entities and constraints additive.
