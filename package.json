@@ -7,7 +7,9 @@
     "node": ">=20.9.0"
   },
   "scripts": {
+    "predev": "node scripts/generate-hero-image-manifest.mjs",
     "dev": "next dev --hostname 0.0.0.0",
+    "prebuild": "node scripts/generate-hero-image-manifest.mjs",
     "build": "next build",
     "start": "next start",
     "backend:dev": "cd backend && python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload",
@@ -17,6 +19,7 @@
     "test:backend": "cd backend && python -m pytest -q",
     "test:frontend": "node --test tests/api-client.test.ts",
     "lint": "eslint .",
+    "pretypecheck": "node scripts/generate-hero-image-manifest.mjs",
     "typecheck": "tsc --noEmit",
     "format": "prettier --write ."
   },
