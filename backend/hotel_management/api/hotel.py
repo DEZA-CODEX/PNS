@@ -1661,6 +1661,64 @@ async def archive_room_type(
         raise _migration_required(error) from error
 
 
+@router.delete("/admin/room-types/{room_type_id}")
+async def delete_room_type(
+    room_type_id: UUID,
+    db: Database,
+    request: Request,
+    actor: Annotated[AdminContext, Depends(require_permission("rooms.archive"))],
+) -> dict[str, Any]:
+    try:
+        exists = await db.execute(text(
+            "SELECT name FROM public.pns_room_types WHERE id = :id FOR UPDATE"
+        ), {"id": room_type_id})
+        room_type = exists.mappings().first()
+        if room_type is None:
+            raise HTTPException(status_code=404, detail="Room type not found.")
+
+        dependencies = await db.execute(text("""
+            SELECT
+              EXISTS (SELECT 1 FROM public.pns_rooms WHERE room_type_id = :id)
+              OR EXISTS (SELECT 1 FROM public.pns_room_type_specifications WHERE room_type_id = :id)
+              OR EXISTS (SELECT 1 FROM public.pns_room_type_amenities WHERE room_type_id = :id)
+              OR EXISTS (SELECT 1 FROM public.pns_room_images WHERE room_type_id = :id)
+              OR EXISTS (SELECT 1 FROM public.pns_room_rate_plans WHERE room_type_id = :id)
+              OR EXISTS (SELECT 1 FROM public.pns_booking_rooms WHERE room_type_id = :id)
+              OR EXISTS (SELECT 1 FROM public.pns_room_blocks WHERE room_type_id = :id)
+        """), {"id": room_type_id})
+        if dependencies.scalar_one():
+            raise HTTPException(
+                status_code=409,
+                detail="This room type has related inventory or booking data and cannot be deleted. Archive it instead.",
+            )
+
+        await db.execute(text(
+            "DELETE FROM public.pns_room_types WHERE id = :id"
+        ), {"id": room_type_id})
+        await write_audit_event(
+            db, actor.user["id"], "hotel.room_type.delete", "room_type",
+            str(room_type_id), "success", _request_id(request)
+        )
+        await db.commit()
+        return {
+            "success": True,
+            "requestId": _request_id(request),
+            "item": {"id": str(room_type_id), "name": room_type["name"]},
+        }
+    except HTTPException:
+        await db.rollback()
+        raise
+    except IntegrityError as error:
+        await db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="This room type has related hotel data and cannot be deleted. Archive it instead.",
+        ) from error
+    except Exception as error:
+        await db.rollback()
+        raise _migration_required(error) from error
+
+
 @router.get("/admin/physical-rooms")
 async def list_physical_rooms(
     db: Database,
@@ -2500,13 +2558,15 @@ async def list_room_type_images(
     room_type_id: UUID,
     db: Database,
     request: Request,
-    _: Annotated[AdminContext, Depends(require_permission("rooms.read"))],
 ) -> dict[str, Any]:
+    await _require_any_permission(request, db, ("rooms.read", "rooms.images.manage"))
     try:
         return await _list_hotel_images(
             db, request, owner_id=room_type_id,
             table="public.pns_room_images", owner_column="room_type_id",
         )
+    except HTTPException:
+        raise
     except Exception as error:
         raise _migration_required(error) from error
 

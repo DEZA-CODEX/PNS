@@ -1,281 +1,495 @@
-import { useState } from "react";
-import { ImageManagementControls } from "@/admin/ImageManagementControls";
-import { getRoomImageCounts, roomImageRepository } from "@/services/roomImageRepository";
-import { useRoomImageLibrary } from "@/hooks/useRoomImages";
-import {
-  ROOM_IMAGE_DESTINATIONS,
-  ROOM_TYPE_LABELS,
-  ROOM_TYPES,
-  type RoomImageDestination,
-  type RoomType,
-} from "@/types/roomImages";
+"use client";
 
-type SelectionFilter = "all" | RoomImageDestination;
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { apiFetch, apiResourceUrl } from "@/lib/api-client";
 
-const destinationLabels: Record<RoomImageDestination, string> = {
-  homepage: "Homepage",
-  roomsPage: "Rooms page",
-  gallery: "Gallery",
+type RoomType = { id: string; name: string; slug: string };
+type RoomImage = {
+  id: string;
+  url: string | null;
+  image_category: "gallery" | "reference";
+  alt_text: string;
+  display_order: number;
+  is_primary: boolean;
 };
+type ImageDraft = Pick<RoomImage, "image_category" | "alt_text" | "display_order" | "is_primary">;
 
-const filters: { id: SelectionFilter; label: string }[] = [
-  { id: "all", label: "All images" },
-  { id: "homepage", label: "Homepage selected" },
-  { id: "roomsPage", label: "Rooms page selected" },
-  { id: "gallery", label: "Gallery selected" },
-];
+async function responseMessage(response: Response) {
+  const body = (await response.json().catch(() => ({}))) as {
+    detail?: string;
+    error?: { message?: string };
+  };
+  return body.error?.message ?? body.detail ?? `Request failed (${response.status}).`;
+}
 
 export function RoomImageManagement({ permissions = [] }: { permissions?: string[] }) {
-  const canUpload = permissions.length === 0 || permissions.includes("room_images.upload");
-  const canAddUrl = permissions.length === 0 || permissions.includes("room_images.add_url");
-  const canDelete = permissions.length === 0 || permissions.includes("room_images.delete");
-  const canEditSelections = canUpload || canAddUrl;
-  const { images, warnings, error: loadError } = useRoomImageLibrary();
-  const [roomType, setRoomType] = useState<RoomType>("vajra");
-  const [filter, setFilter] = useState<SelectionFilter>("all");
+  const canRead = permissions.includes("rooms.read");
+  const canManage = permissions.includes("rooms.images.manage");
+  const [roomTypes, setRoomTypes] = useState<RoomType[]>([]);
+  const [roomTypeId, setRoomTypeId] = useState("");
+  const [images, setImages] = useState<RoomImage[]>([]);
+  const [imageUrl, setImageUrl] = useState("");
+  const [imageFile, setImageFile] = useState<File | null>(null);
+  const [altText, setAltText] = useState("");
+  const [loadingTypes, setLoadingTypes] = useState(true);
+  const [loadingImages, setLoadingImages] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const imageKey = images.map((item) => item.id).join("|");
-  const [failedState, setFailedState] = useState<{ key: string; ids: string[] }>({
-    key: "",
-    ids: [],
-  });
-  const failedImages = new Set(failedState.key === imageKey ? failedState.ids : []);
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [draft, setDraft] = useState<ImageDraft | null>(null);
 
-  const roomImages = images.filter((image) => image.roomType === roomType);
-  const counts = getRoomImageCounts(images, roomType);
-  const visibleImages =
-    filter === "all" ? roomImages : roomImages.filter((image) => image.selections[filter]);
-  const displayedError = error ?? loadError;
+  const selectedRoomType = useMemo(
+    () => roomTypes.find((roomType) => roomType.id === roomTypeId) ?? null,
+    [roomTypeId, roomTypes],
+  );
 
-  const updateSelection = async (
-    imageId: string,
-    destination: RoomImageDestination,
-    selected: boolean,
-  ) => {
+  const loadRoomTypes = useCallback(async (signal?: AbortSignal) => {
+    setLoadingTypes(true);
+    setError(null);
+    try {
+      const nextRoomTypes: RoomType[] = [];
+      let offset = 0;
+      let total = Number.POSITIVE_INFINITY;
+      while (offset < total) {
+        const response = await apiFetch(
+          `/hotel/admin/room-types?offset=${offset}&limit=200`,
+          signal ? { signal } : {},
+        );
+        if (!response.ok) throw new Error(await responseMessage(response));
+        const body = (await response.json()) as { items?: RoomType[]; total?: number };
+        const page = body.items ?? [];
+        nextRoomTypes.push(...page);
+        total = body.total ?? offset + page.length;
+        if (page.length === 0) break;
+        offset += page.length;
+      }
+      setRoomTypes(nextRoomTypes);
+      setRoomTypeId((current) =>
+        nextRoomTypes.some((roomType) => roomType.id === current)
+          ? current
+          : (nextRoomTypes[0]?.id ?? ""),
+      );
+    } catch (reason) {
+      if (signal?.aborted) return;
+      setError(reason instanceof Error ? reason.message : "Room types could not be loaded.");
+    } finally {
+      if (!signal?.aborted) setLoadingTypes(false);
+    }
+  }, []);
+
+  const loadImages = useCallback(async (
+    id: string,
+    signal?: AbortSignal,
+    timeoutMs = 30_000,
+    reportError = true,
+  ): Promise<RoomImage[]> => {
+    if (!id) {
+      setImages([]);
+      return [];
+    }
+    setLoadingImages(true);
+    setError(null);
+    try {
+      const response = await apiFetch(
+        `/hotel/admin/room-types/${encodeURIComponent(id)}/images`,
+        { ...(signal ? { signal } : {}), timeoutMs },
+      );
+      if (!response.ok) throw new Error(await responseMessage(response));
+      const body = (await response.json()) as { items?: RoomImage[] };
+      const nextImages = body.items ?? [];
+      setImages(nextImages);
+      return nextImages;
+    } catch (reason) {
+      if (signal?.aborted) return [];
+      if (reportError) {
+        setError(reason instanceof Error ? reason.message : "Room images could not be loaded.");
+      }
+      return [];
+    } finally {
+      if (!signal?.aborted) setLoadingImages(false);
+    }
+  }, []);
+
+  const confirmImageSaved = async (id: string, existingIds: Set<string>) => {
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      const currentImages = await loadImages(id, undefined, 10_000, false);
+      if (currentImages.some((image) => !existingIds.has(image.id))) return true;
+      if (attempt < 5) await new Promise((resolve) => window.setTimeout(resolve, 1500));
+    }
+    return false;
+  };
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void loadRoomTypes(controller.signal);
+    return () => controller.abort();
+  }, [loadRoomTypes]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void loadImages(roomTypeId, controller.signal);
+    setEditingId(null);
+    setDraft(null);
+    return () => controller.abort();
+  }, [loadImages, roomTypeId]);
+
+  const addImage = async () => {
+    if (!roomTypeId || (!imageFile && !imageUrl.trim())) return;
     setSaving(true);
     setError(null);
     setFeedback(null);
     try {
-      await roomImageRepository.updateSelection(imageId, destination, selected);
-      setFeedback("Selection saved to the image record.");
-    } catch (reason: unknown) {
-      setError(reason instanceof Error ? reason.message : "The selection could not be saved.");
+      const endpoint = `/hotel/admin/room-types/${encodeURIComponent(roomTypeId)}/images`;
+      const existingIds = new Set(images.map((image) => image.id));
+      const isPrimary = images.length === 0;
+      let requestError: unknown = null;
+      let response: Response | null = null;
+      try {
+        if (imageFile) {
+          const form = new FormData();
+          form.set("file", imageFile);
+          form.set("image_category", "gallery");
+          form.set("alt_text", altText.trim());
+          form.set("display_order", String(images.length));
+          form.set("is_primary", String(isPrimary));
+          response = await apiFetch(`${endpoint}/upload`, {
+            method: "POST",
+            body: form,
+            timeoutMs: 120_000,
+          });
+        } else {
+          response = await apiFetch(`${endpoint}/url`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              image_url: imageUrl.trim(),
+              image_category: "gallery",
+              alt_text: altText.trim(),
+              display_order: images.length,
+              is_primary: isPrimary,
+            }),
+          });
+        }
+      } catch (reason) {
+        requestError = reason;
+      }
+      if (!requestError && response?.ok) {
+        setImageUrl("");
+        setImageFile(null);
+        setAltText("");
+        setFeedback("Image added and linked to this room type.");
+        await loadImages(roomTypeId, undefined, 30_000, false);
+        return;
+      }
+      const mayHaveSaved = Boolean(requestError) || (response !== null && response.status >= 500);
+      if (mayHaveSaved && (await confirmImageSaved(roomTypeId, existingIds))) {
+        setImageUrl("");
+        setImageFile(null);
+        setAltText("");
+        setFeedback("Image was saved successfully; the server confirmation arrived late.");
+        setError(null);
+        return;
+      }
+      if (response && !response.ok) throw new Error(await responseMessage(response));
+      if (requestError) throw requestError;
+      throw new Error("Image could not be confirmed after upload.");
+    } catch (reason) {
+      setError(
+        reason instanceof Error && reason.name === "TimeoutError"
+          ? "The image upload took longer than 2 minutes. Check the image list before retrying; the server may still finish saving it."
+          : reason instanceof Error
+            ? reason.message
+            : "Image could not be added.",
+      );
     } finally {
       setSaving(false);
     }
   };
 
+  const beginEdit = (image: RoomImage) => {
+    setEditingId(image.id);
+    setDraft({
+      image_category: image.image_category,
+      alt_text: image.alt_text,
+      display_order: image.display_order,
+      is_primary: image.is_primary,
+    });
+  };
+
+  const saveEdit = async (imageId: string) => {
+    if (!draft) return;
+    setSaving(true);
+    setError(null);
+    setFeedback(null);
+    try {
+      const response = await apiFetch(`/hotel/admin/room-images/${encodeURIComponent(imageId)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(draft),
+      });
+      if (!response.ok) throw new Error(await responseMessage(response));
+      setEditingId(null);
+      setDraft(null);
+      setFeedback("Image details updated.");
+      await loadImages(roomTypeId);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Image details could not be saved.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const deleteImage = async (image: RoomImage) => {
+    if (!window.confirm("Delete this image from the selected room type?")) return;
+    setSaving(true);
+    setError(null);
+    setFeedback(null);
+    try {
+      const response = await apiFetch(`/hotel/admin/room-images/${encodeURIComponent(image.id)}`, {
+        method: "DELETE",
+      });
+      if (!response.ok) throw new Error(await responseMessage(response));
+      setFeedback("Image deleted.");
+      await loadImages(roomTypeId);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Image could not be deleted.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (!canRead) {
+    return (
+      <p className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
+        Room Image Management requires the rooms.read permission.
+      </p>
+    );
+  }
+
   return (
     <section aria-labelledby="room-image-management-title" className="space-y-6">
-      <div className="rounded-2xl border border-[var(--color-border-warm)] bg-white/50 p-5">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <p className="text-xs uppercase tracking-[0.16em] text-[var(--color-gold)]">
-              Website media
-            </p>
-            <h2
-              id="room-image-management-title"
-              className="mt-2 text-2xl font-semibold text-[var(--color-text-primary)]"
-            >
-              Room Image Management
-            </h2>
-            <p className="mt-2 max-w-3xl text-sm text-[var(--color-text-primary)]/70">
-              Selections are saved with each image and control where it appears on the website.
-            </p>
-          </div>
-          <span className="rounded-full border border-[var(--color-border-warm)] px-3 py-1 text-xs text-[var(--color-text-primary)]/70">
-            {roomImages.length} {roomImages.length === 1 ? "image" : "images"}
-          </span>
-        </div>
-
-        <div
-          className="mt-6 grid gap-3 sm:grid-cols-3"
-          aria-label={`${ROOM_TYPE_LABELS[roomType]} selection counts`}
-        >
-          {ROOM_IMAGE_DESTINATIONS.map((destination) => (
-            <div
-              key={destination}
-              className="rounded-xl border border-[var(--color-border-warm)] bg-white/60 p-4"
-            >
-              <p className="text-xs uppercase tracking-[0.12em] text-[var(--color-text-primary)]/60">
-                {destinationLabels[destination]}
-              </p>
-              <p className="mt-2 text-lg font-semibold text-[#051838]">
-                {counts[destination]} selected
-              </p>
-            </div>
-          ))}
-        </div>
-      </div>
-
-      <div className="flex flex-wrap gap-2" role="tablist" aria-label="Room categories">
-        {ROOM_TYPES.map((type) => (
-          <button
-            key={type}
-            type="button"
-            role="tab"
-            aria-selected={roomType === type}
-            onClick={() => {
-              setRoomType(type);
-              setFeedback(null);
-              setError(null);
-            }}
-            className={`rounded-full border px-4 py-2 text-sm transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#051838] ${
-              roomType === type
-                ? "border-[#051838] bg-[#051838] text-white"
-                : "border-[var(--color-border-warm)] bg-white/60 text-[#051838] hover:bg-white"
-            }`}
-          >
-            {ROOM_TYPE_LABELS[type]}
-          </button>
-        ))}
-      </div>
-
-      <ImageManagementControls
-        collection="room"
-        category={roomType}
-        categoryLabel={ROOM_TYPE_LABELS[roomType]}
-        canUpload={canUpload}
-        canAddUrl={canAddUrl}
-        canDelete={canDelete}
-      />
-
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap gap-2" role="group" aria-label="Filter room images">
-          {filters.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              aria-pressed={filter === item.id}
-              onClick={() => setFilter(item.id)}
-              className={`rounded-lg px-3 py-2 text-xs font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#051838] ${
-                filter === item.id
-                  ? "bg-[rgba(207,140,85,0.18)] text-[#051838]"
-                  : "bg-white/50 text-[#46536b] hover:bg-white"
-              }`}
-            >
-              {item.label}
-            </button>
-          ))}
-        </div>
-        <p className="text-xs text-[#46536b]" role="status" aria-live="polite">
-          {saving ? "Saving selection…" : feedback}
+      <header className="rounded-2xl border border-[var(--color-border-warm)] bg-white/50 p-5">
+        <p className="text-xs uppercase tracking-[0.16em] text-[var(--color-gold)]">Hotel media</p>
+        <h2 id="room-image-management-title" className="mt-2 text-2xl font-semibold">
+          Room Image Management
+        </h2>
+        <p className="mt-2 text-sm text-[var(--color-text-primary)]/70">
+          Images are linked to room types and appear on that room type’s public listing.
         </p>
-      </div>
+      </header>
 
-      {displayedError ? (
-        <p
-          className="rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-900"
-          role="alert"
-        >
-          {displayedError}
-        </p>
+      {loadingTypes ? <p role="status">Loading room types…</p> : null}
+      {!loadingTypes && roomTypes.length === 0 ? (
+        <div className="rounded-xl border border-dashed border-[var(--color-border-warm)] p-6 text-sm">
+          No room types found. Create a room type in Hotel Management first.
+        </div>
       ) : null}
-      {warnings.map((warning) => (
-        <p
-          key={warning}
-          className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950"
-          role="status"
-        >
-          {warning}
-        </p>
-      ))}
 
-      {roomImages.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-[var(--color-border-warm)] bg-white/30 p-8 text-center">
-          <h3 className="font-semibold text-[#051838]">
-            No {ROOM_TYPE_LABELS[roomType]} room images found
-          </h3>
-          <p className="mt-2 text-sm text-[#46536b]">
-            Upload an image or add a public image URL above to make {ROOM_TYPE_LABELS[roomType]}{" "}
-            imagery available across the website.
-          </p>
-        </div>
-      ) : visibleImages.length === 0 ? (
-        <p className="rounded-xl border border-[var(--color-border-warm)] bg-white/30 p-6 text-sm text-[#46536b]">
-          No images in this room match the selected filter.
-        </p>
-      ) : (
-        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-          {visibleImages.map((image) => (
-            <article
-              key={image.id}
-              className="overflow-hidden rounded-2xl border border-[var(--color-border-warm)] bg-white/60 shadow-[0_18px_45px_-30px_rgba(5,24,56,0.3)]"
-            >
-              <div className="aspect-[4/3] bg-[#051838]/5">
-                {failedImages.has(image.id) ? (
-                  <div className="flex size-full items-center justify-center px-4 text-center text-sm text-[#46536b]">
-                    Image unavailable
-                  </div>
-                ) : (
-                  <img
-                    src={image.url}
-                    alt={image.altText}
-                    width="1200"
-                    height="900"
-                    loading="lazy"
-                    className="size-full object-cover"
-                    onError={() => {
-                      setFailedState((current) => {
-                        const ids = current.key === imageKey ? current.ids : [];
-                        return ids.includes(image.id)
-                          ? current
-                          : { key: imageKey, ids: [...ids, image.id] };
-                      });
-                    }}
-                  />
-                )}
-              </div>
-              <div className="p-4">
-                <p className="text-xs uppercase tracking-[0.14em] text-[var(--color-gold)]">
-                  {ROOM_TYPE_LABELS[image.roomType]}
-                </p>
-                <h3 className="mt-1 truncate font-medium text-[#051838]" title={image.filename}>
-                  {image.filename}
-                </h3>
-                <fieldset className="mt-4 grid gap-2 border-t border-[var(--color-border-warm)] pt-3">
-                  <legend className="sr-only">Display destinations for {image.filename}</legend>
-                  {ROOM_IMAGE_DESTINATIONS.map((destination) => {
-                    const isLastSelected =
-                      image.selections[destination] && counts[destination] === 1;
-                    return (
-                      <label
-                        key={destination}
-                        className="flex min-h-8 items-center gap-2 text-sm text-[#46536b]"
-                      >
+      {roomTypes.length > 0 ? (
+        <>
+          <div className="flex flex-wrap gap-2" role="tablist" aria-label="Room types">
+            {roomTypes.map((roomType) => (
+              <button
+                key={roomType.id}
+                type="button"
+                role="tab"
+                aria-selected={roomType.id === roomTypeId}
+                onClick={() => {
+                  setRoomTypeId(roomType.id);
+                  setFeedback(null);
+                  setError(null);
+                }}
+                className={`rounded-full border px-4 py-2 text-sm ${
+                  roomType.id === roomTypeId
+                    ? "border-[#051838] bg-[#051838] text-white"
+                    : "border-[var(--color-border-warm)] bg-white/60 text-[#051838]"
+                }`}
+              >
+                {roomType.name}
+              </button>
+            ))}
+          </div>
+
+          {selectedRoomType && canManage ? (
+            <div className="grid gap-3 rounded-xl border border-[var(--color-border-warm)] bg-white/50 p-4 md:grid-cols-2">
+              <h3 className="text-lg font-semibold md:col-span-2">Add to {selectedRoomType.name}</h3>
+              <label className="grid gap-1 text-sm">
+                Image URL
+                <input
+                  type="url"
+                  value={imageUrl}
+                  onChange={(event) => {
+                    setImageUrl(event.target.value);
+                    if (event.target.value) setImageFile(null);
+                  }}
+                  placeholder="https://example.com/room.webp"
+                  disabled={saving}
+                  className="rounded-lg border border-[var(--color-border-warm)] bg-white px-3 py-2"
+                />
+              </label>
+              <label className="grid gap-1 text-sm">
+                Or upload an image
+                <input
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp,image/avif"
+                  onChange={(event) => {
+                    setImageFile(event.currentTarget.files?.[0] ?? null);
+                    if (event.currentTarget.files?.[0]) setImageUrl("");
+                  }}
+                  disabled={saving}
+                  className="rounded-lg border border-[var(--color-border-warm)] bg-white px-3 py-2"
+                />
+              </label>
+              <label className="grid gap-1 text-sm md:col-span-2">
+                Alt text
+                <input
+                  value={altText}
+                  onChange={(event) => setAltText(event.target.value)}
+                  maxLength={500}
+                  disabled={saving}
+                  className="rounded-lg border border-[var(--color-border-warm)] bg-white px-3 py-2"
+                />
+              </label>
+              <button
+                type="button"
+                onClick={() => void addImage()}
+                disabled={saving || (!imageFile && !imageUrl.trim())}
+                className="rounded-lg bg-[#051838] px-4 py-2 text-sm text-white disabled:opacity-50 md:justify-self-start"
+              >
+                {saving ? "Saving…" : "Add image"}
+              </button>
+            </div>
+          ) : null}
+
+          {loadingImages ? <p role="status">Loading images…</p> : null}
+          {!loadingImages && images.length === 0 ? (
+            <p className="rounded-xl border border-dashed border-[var(--color-border-warm)] p-6 text-sm">
+              No images are linked to {selectedRoomType?.name ?? "this room type"} yet.
+            </p>
+          ) : null}
+
+          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+            {images.map((image) => (
+              <article key={image.id} className="overflow-hidden rounded-xl border bg-white/70">
+                <div className="aspect-[4/3] bg-[#051838]/5">
+                  {image.url ? (
+                    <img
+                      src={apiResourceUrl(image.url)}
+                      alt={image.alt_text || `${selectedRoomType?.name ?? "Room"} image`}
+                      className="size-full object-cover"
+                    />
+                  ) : (
+                    <div className="flex size-full items-center justify-center text-sm">Image unavailable</div>
+                  )}
+                </div>
+                <div className="space-y-3 p-4">
+                  {editingId === image.id && draft ? (
+                    <>
+                      <label className="grid gap-1 text-sm">
+                        Alt text
+                        <input
+                          value={draft.alt_text}
+                          maxLength={500}
+                          onChange={(event) => setDraft({ ...draft, alt_text: event.target.value })}
+                          className="rounded border px-2 py-1"
+                        />
+                      </label>
+                      <label className="grid gap-1 text-sm">
+                        Image category
+                        <select
+                          value={draft.image_category}
+                          onChange={(event) =>
+                            setDraft({
+                              ...draft,
+                              image_category: event.target.value as RoomImage["image_category"],
+                            })
+                          }
+                          className="rounded border px-2 py-1"
+                        >
+                          <option value="gallery">Gallery (public)</option>
+                          <option value="reference">Reference</option>
+                        </select>
+                      </label>
+                      <label className="grid gap-1 text-sm">
+                        Display order
+                        <input
+                          type="number"
+                          min={0}
+                          value={draft.display_order}
+                          onChange={(event) =>
+                            setDraft({ ...draft, display_order: Number(event.target.value) })
+                          }
+                          className="rounded border px-2 py-1"
+                        />
+                      </label>
+                      <label className="flex items-center gap-2 text-sm">
                         <input
                           type="checkbox"
-                          checked={image.selections[destination]}
-                          disabled={!canEditSelections || saving || isLastSelected}
-                          aria-describedby={
-                            isLastSelected ? `${image.id}-${destination}-minimum` : undefined
-                          }
-                          onChange={(event) =>
-                            void updateSelection(image.id, destination, event.target.checked)
-                          }
-                          className="size-4 accent-[#051838] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#051838] disabled:cursor-not-allowed"
+                          checked={draft.is_primary}
+                          onChange={(event) => setDraft({ ...draft, is_primary: event.target.checked })}
                         />
-                        {destinationLabels[destination]}
-                        {isLastSelected ? (
-                          <span
-                            id={`${image.id}-${destination}-minimum`}
-                            className="ml-auto text-xs text-[#46536b]/70"
-                          >
-                            At least one {ROOM_TYPE_LABELS[roomType]} image must remain selected for
-                            the {destinationLabels[destination].toLowerCase()}.
-                          </span>
-                        ) : null}
+                        Primary image
                       </label>
-                    );
-                  })}
-                </fieldset>
-              </div>
-            </article>
-          ))}
-        </div>
-      )}
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void saveEdit(image.id)}
+                          disabled={saving}
+                          className="rounded bg-[#051838] px-3 py-1.5 text-xs text-white"
+                        >
+                          Save changes
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingId(null);
+                            setDraft(null);
+                          }}
+                          className="rounded border px-3 py-1.5 text-xs"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <p className="text-sm font-medium">{image.alt_text || "No alt text"}</p>
+                      <p className="text-xs text-[#46536b]">
+                        {image.image_category === "gallery" ? "Public gallery" : "Reference image"}
+                        {image.is_primary ? " · Primary" : ""}
+                        {` · Order ${image.display_order}`}
+                      </p>
+                      {canManage ? (
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            onClick={() => beginEdit(image)}
+                            className="rounded border px-3 py-1.5 text-xs"
+                          >
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void deleteImage(image)}
+                            disabled={saving}
+                            className="rounded border border-red-200 px-3 py-1.5 text-xs text-red-700"
+                          >
+                            Delete
+                          </button>
+                        </div>
+                      ) : null}
+                    </>
+                  )}
+                </div>
+              </article>
+            ))}
+          </div>
+        </>
+      ) : null}
+
+      {error ? <p role="alert" className="rounded-xl bg-red-50 p-4 text-sm text-red-900">{error}</p> : null}
+      {feedback ? <p role="status" className="rounded-xl bg-green-50 p-4 text-sm text-green-900">{feedback}</p> : null}
     </section>
   );
 }

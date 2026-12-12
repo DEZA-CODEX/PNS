@@ -157,7 +157,7 @@ export function AdminPanel({
                 label === "Hotel Management"
                   ? canHotelManagement
                   : label === "Room Image Management"
-                    ? permissions.includes("room_images.read")
+                    ? permissions.includes("rooms.read")
                     : label === "Dining Image Management"
                       ? permissions.includes("dining_images.read")
                       : label === "Users and Groups"
@@ -175,7 +175,7 @@ export function AdminPanel({
                       label === "Dashboard" ||
                       (label === "Hotel Management" && canHotelManagement) ||
                       (label === "Room Image Management" &&
-                        permissions.includes("room_images.read")) ||
+                        permissions.includes("rooms.read")) ||
                       (label === "Dining Image Management" &&
                         permissions.includes("dining_images.read")) ||
                       (label === "Background Jobs" && permissions.includes("jobs.read")) ||
@@ -264,7 +264,7 @@ export function AdminPanel({
             <HotelManagement permissions={permissions} />
           ) : null}
           {activeSection === "Room Image Management" &&
-          permissions.includes("room_images.read") ? (
+          permissions.includes("rooms.read") ? (
             <RoomImageManagement permissions={permissions} />
           ) : null}
           {activeSection === "Dining Image Management" &&

@@ -65,7 +65,7 @@ class StrictPayload(BaseModel):
 
 class RoomTypePayload(StrictPayload):
     name: str = Field(min_length=1, max_length=120)
-    slug: str = Field(min_length=1, max_length=140, pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+    slug: str = Field(min_length=1)
     description: str = Field(default="", max_length=5000)
     max_adults: int = Field(ge=0, le=30)
     max_children: int = Field(default=0, ge=0, le=30)
@@ -85,7 +85,7 @@ class RoomTypePayload(StrictPayload):
 
 class RoomTypePatch(StrictPayload):
     name: str | None = Field(default=None, min_length=1, max_length=120)
-    slug: str | None = Field(default=None, min_length=1, max_length=140, pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+    slug: str | None = Field(default=None, min_length=1, pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
     description: str | None = Field(default=None, max_length=5000)
     max_adults: int | None = Field(default=None, ge=0, le=30)
     max_children: int | None = Field(default=None, ge=0, le=30)

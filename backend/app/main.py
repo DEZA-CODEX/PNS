@@ -218,7 +218,17 @@ async def handle_validation_error(
     request_id_value = getattr(request.state, "request_id", None)
     is_userpage = request.url.path.startswith("/api/v1/userpage")
     message = "The request payload is invalid."
-    if is_userpage:
+    is_hotel_admin = request.url.path.startswith("/api/v1/hotel/admin/")
+    if is_hotel_admin:
+        errors = error.errors()
+        if errors:
+            details = []
+            for item in errors[:5]:
+                location = [str(part) for part in item.get("loc", ()) if part != "body"]
+                field = ".".join(location) or "request"
+                details.append(f"{field}: {item.get('msg', 'Invalid value.')}")
+            message = " ".join(details)
+    elif is_userpage:
         errors = error.errors()
         if errors:
             field = str(errors[0].get("loc", [""])[-1])

@@ -20,7 +20,7 @@ export function AdminSessionGate() {
   useEffect(() => {
     let active = true;
 
-    void apiFetch("/admin/auth/me", { timeoutMs: 5_000 })
+    void apiFetch("/admin/auth/me", { timeoutMs: 20_000 })
       .then(async (response) => {
         if (response.status === 401) {
           router.replace("/admin/login");
@@ -44,7 +44,13 @@ export function AdminSessionGate() {
       })
       .catch((reason: unknown) => {
         if (active) {
-          setError(reason instanceof Error ? reason.message : "Admin session verification failed.");
+          setError(
+            reason instanceof Error && reason.name === "TimeoutError"
+              ? "The admin request took too long to respond. Please try again."
+              : reason instanceof Error
+                ? reason.message
+                : "Admin session verification failed.",
+          );
         }
       });
 

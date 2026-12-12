@@ -76,7 +76,7 @@ function shouldShowConnectivityToast(silent: boolean | undefined): boolean {
 }
 
 export async function apiFetch(path: string, init: ApiRequestInit = {}) {
-  const { timeoutMs = 15_000, silent, ...requestInit } = init;
+  const { timeoutMs = 30_000, silent, ...requestInit } = init;
   const url = apiUrl(path);
   const headers = new Headers(requestInit.headers);
   const method = (requestInit.method ?? "GET").toUpperCase();
@@ -88,6 +88,10 @@ export async function apiFetch(path: string, init: ApiRequestInit = {}) {
   if (typeof FormData !== "undefined" && requestInit.body instanceof FormData) {
     headers.delete("Content-Type");
   }
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  const signal = requestInit.signal
+    ? AbortSignal.any([requestInit.signal, timeoutSignal])
+    : timeoutSignal;
 
   try {
     return await fetch(url, {
@@ -95,15 +99,23 @@ export async function apiFetch(path: string, init: ApiRequestInit = {}) {
       headers,
       credentials: "include",
       cache: requestInit.cache ?? "no-store",
-      signal: requestInit.signal ?? AbortSignal.timeout(timeoutMs),
+      signal,
     });
   } catch (error) {
-    if (error instanceof TypeError || (error instanceof Error && error.name === "TimeoutError")) {
+    if (error instanceof Error && error.name === "TimeoutError") {
+      console.warn(`Request timed out while requesting ${path}.`, error);
+      if (shouldShowConnectivityToast(silent)) {
+        toast.error("The request took too long to complete. Please try again.", {
+          id: "backend-request-timeout",
+        });
+      }
+    } else if (error instanceof TypeError) {
       console.error(`Backend did not respond while requesting ${path}.`, error);
       if (shouldShowConnectivityToast(silent)) {
-        toast.error("Unable to reach the server. Please check your connection and try again.", {
-          id: "backend-not-connected",
-        });
+        toast.error(
+          "Unable to complete the API request. Check the API URL, CORS settings, or network connection.",
+          { id: "backend-not-connected" },
+        );
       }
     }
     throw error;

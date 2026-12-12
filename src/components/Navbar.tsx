@@ -5,6 +5,15 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import logo from "@/assets/pns logo.png";
 import logoWebp from "@/assets/pns-logo.webp";
+import { apiFetch, apiResourceUrl } from "@/lib/api-client";
+import { safePublicImageUrl } from "@/lib/utils";
+
+type NavbarRoom = {
+  id: string;
+  name: string;
+  slug: string;
+  images: Array<{ url: string; altText: string; isPrimary: boolean }>;
+};
 
 const links = [
   { label: "Home", href: "/" },
@@ -28,14 +37,6 @@ const diningLinks = [
   { label: "Clinq", href: "/dining#clinq", description: "Casual bar & lounge" },
 ];
 
-const roomLinks = [
-  {
-    label: "Explore room types",
-    href: "/rooms#rooms",
-    description: "Browse rooms and check availability",
-  },
-];
-
 const banquetLinks = [
   {
     label: "Explore banquet halls",
@@ -48,7 +49,36 @@ export function Navbar({ onBook }: { onBook: () => void }) {
   const [solid, setSolid] = useState(false);
   const [open, setOpen] = useState(false);
   const [galleryOpen, setGalleryOpen] = useState(false);
+  const [rooms, setRooms] = useState<NavbarRoom[]>([]);
+  const [roomsLoading, setRoomsLoading] = useState(true);
   const pathname = usePathname();
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void apiFetch("/hotel/public/rooms", { signal: controller.signal, silent: true })
+      .then(async (response) => {
+        if (!response.ok) return;
+        const payload = (await response.json().catch(() => ({}))) as {
+          rooms?: NavbarRoom[];
+        };
+        if (!controller.signal.aborted) setRooms(payload.rooms ?? []);
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (!controller.signal.aborted) setRoomsLoading(false);
+      });
+    return () => controller.abort();
+  }, []);
+
+  const roomLinks = rooms.map((room) => ({
+    ...room,
+    href: `/rooms#room-${encodeURIComponent(room.slug)}`,
+    image: safePublicImageUrl(
+      apiResourceUrl(
+        room.images.find((image) => image.isPrimary)?.url ?? room.images[0]?.url ?? "",
+      ),
+    ),
+  }));
 
   useEffect(() => {
     let rafId = 0;
@@ -116,7 +146,7 @@ export function Navbar({ onBook }: { onBook: () => void }) {
                   {l.label}
                 </Link>
                 {l.label === "Gallery" ? (
-                  <div className="pointer-events-none absolute left-1/2 top-full z-[70] mt-0 w-44 -translate-x-1/2 translate-y-2 border border-gold/40 bg-[var(--color-navy)] p-2 opacity-0 shadow-[var(--shadow-cinema)] transition-all group-hover:pointer-events-auto group-hover:translate-y-0 group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:translate-y-0 group-focus-within:opacity-100 group-[.is-open]:pointer-events-auto group-[.is-open]:translate-y-0 group-[.is-open]:opacity-100">
+                  <div className="pointer-events-none absolute left-1/2 top-full z-[70] mt-0 w-[8.8rem] -translate-x-1/2 translate-y-2 border border-gold/40 bg-[var(--color-navy)] p-2 opacity-0 shadow-[var(--shadow-cinema)] transition-all group-hover:pointer-events-auto group-hover:translate-y-0 group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:translate-y-0 group-focus-within:opacity-100 group-[.is-open]:pointer-events-auto group-[.is-open]:translate-y-0 group-[.is-open]:opacity-100">
                     {galleryLinks.map((item) => (
                       <Link
                         key={item.href}
@@ -129,7 +159,7 @@ export function Navbar({ onBook }: { onBook: () => void }) {
                     ))}
                   </div>
                 ) : l.label === "Dining" ? (
-                  <div className="pointer-events-none absolute left-1/2 top-full z-[70] mt-0 w-52 -translate-x-1/2 translate-y-2 border border-gold/40 bg-[var(--color-navy)] p-3 opacity-0 shadow-[var(--shadow-cinema)] transition-all group-hover:pointer-events-auto group-hover:translate-y-0 group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:translate-y-0 group-focus-within:opacity-100">
+                  <div className="pointer-events-none absolute left-1/2 top-full z-[70] mt-0 w-[10.4rem] -translate-x-1/2 translate-y-2 border border-gold/40 bg-[var(--color-navy)] p-3 opacity-0 shadow-[var(--shadow-cinema)] transition-all group-hover:pointer-events-auto group-hover:translate-y-0 group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:translate-y-0 group-focus-within:opacity-100">
                     {diningLinks.map((item) => (
                       <Link
                         key={item.href}
@@ -144,22 +174,36 @@ export function Navbar({ onBook }: { onBook: () => void }) {
                     ))}
                   </div>
                 ) : l.label === "Rooms" ? (
-                  <div className="pointer-events-none absolute left-1/2 top-full z-[70] mt-0 w-52 -translate-x-1/2 translate-y-2 border border-gold/40 bg-[var(--color-navy)] p-3 opacity-0 shadow-[var(--shadow-cinema)] transition-all group-hover:pointer-events-auto group-hover:translate-y-0 group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:translate-y-0 group-focus-within:opacity-100">
-                    {roomLinks.map((item) => (
+                  <div className="pointer-events-none absolute left-1/2 top-full z-[70] mt-0 w-[14.4rem] -translate-x-1/2 translate-y-2 border border-gold/40 bg-[var(--color-navy)] p-3 opacity-0 shadow-[var(--shadow-cinema)] transition-all group-hover:pointer-events-auto group-hover:translate-y-0 group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:translate-y-0 group-focus-within:opacity-100">
+                    {roomLinks.map((room) => (
                       <Link
-                        key={item.label}
-                        href={item.href}
-                        className="group/dropdown-item block px-3 py-2 text-[calc(0.75rem_+_2px)] font-semibold uppercase tracking-[0.12em] text-[var(--color-ivory)] transition-colors underline-offset-2 decoration-[1px] hover:bg-[color-mix(in_oklab,var(--color-ivory)_10%,transparent)] hover:text-gold hover:underline focus-visible:bg-[color-mix(in_oklab,var(--color-ivory)_10%,transparent)] focus-visible:text-gold"
+                        key={room.id}
+                        href={room.href}
+                        className="group/dropdown-item flex items-center gap-3 px-3 py-2 text-[calc(0.75rem_+_2px)] font-semibold uppercase tracking-[0.12em] text-[var(--color-ivory)] transition-colors hover:bg-[color-mix(in_oklab,var(--color-ivory)_10%,transparent)] hover:text-gold focus-visible:bg-[color-mix(in_oklab,var(--color-ivory)_10%,transparent)] focus-visible:text-gold"
                       >
-                        <span className="block">{item.label}</span>
-                        <span className="mt-1 block text-[calc(0.6rem_+_2px)] font-normal tracking-[0.08em] text-[var(--color-ivory)]/70 group-hover/dropdown-item:text-[var(--color-ivory)]">
-                          {item.description}
-                        </span>
+                        {room.image ? (
+                          <img
+                            src={room.image}
+                            alt={room.images.find((image) => image.isPrimary)?.altText || room.name}
+                            className="size-14 shrink-0 rounded object-cover"
+                          />
+                        ) : (
+                          <span
+                            aria-hidden="true"
+                            className="size-14 shrink-0 rounded bg-white/10"
+                          />
+                        )}
+                        <span className="min-w-0 truncate">{room.name}</span>
                       </Link>
                     ))}
+                    {!roomsLoading && roomLinks.length === 0 ? (
+                      <p className="px-3 py-2 text-xs text-[var(--color-ivory)]/70">
+                        No public room types are available.
+                      </p>
+                    ) : null}
                   </div>
                 ) : l.label === "Banquet" ? (
-                  <div className="pointer-events-none absolute left-1/2 top-full z-[70] mt-0 w-64 -translate-x-1/2 translate-y-2 border border-gold/40 bg-[var(--color-navy)] p-3 opacity-0 shadow-[var(--shadow-cinema)] transition-all group-hover:pointer-events-auto group-hover:translate-y-0 group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:translate-y-0 group-focus-within:opacity-100">
+                  <div className="pointer-events-none absolute left-1/2 top-full z-[70] mt-0 w-[12.8rem] -translate-x-1/2 translate-y-2 border border-gold/40 bg-[var(--color-navy)] p-3 opacity-0 shadow-[var(--shadow-cinema)] transition-all group-hover:pointer-events-auto group-hover:translate-y-0 group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:translate-y-0 group-focus-within:opacity-100">
                     {banquetLinks.map((item) => (
                       <Link
                         key={item.label}
@@ -299,16 +343,30 @@ export function Navbar({ onBook }: { onBook: () => void }) {
                 Rooms
               </Link>
               <div className="mt-3 grid gap-2 pl-3">
-                {roomLinks.map((item) => (
+                {roomLinks.map((room) => (
                   <Link
-                    key={item.label}
-                    href={item.href}
+                    key={room.id}
+                    href={room.href}
                     onClick={() => setOpen(false)}
-                    className="eyebrow text-[calc(var(--type-label)_+_2px)] text-[var(--color-navy-soft)] transition-colors hover:text-[var(--color-navy)] hover:underline"
+                    className="flex items-center gap-3 text-[calc(var(--type-label)_+_2px)] text-[var(--color-navy-soft)] transition-colors hover:text-[var(--color-navy)] hover:underline"
                   >
-                    {item.label}
+                    {room.image ? (
+                      <img
+                        src={room.image}
+                        alt={room.images.find((image) => image.isPrimary)?.altText || room.name}
+                        className="size-12 shrink-0 rounded object-cover"
+                      />
+                    ) : (
+                      <span aria-hidden="true" className="size-12 shrink-0 rounded bg-navy/10" />
+                    )}
+                    <span>{room.name}</span>
                   </Link>
                 ))}
+                {!roomsLoading && roomLinks.length === 0 ? (
+                  <span className="text-sm text-[var(--color-navy-soft)]">
+                    No public room types are available.
+                  </span>
+                ) : null}
               </div>
             </div>
           ) : l.label === "Banquet" ? (

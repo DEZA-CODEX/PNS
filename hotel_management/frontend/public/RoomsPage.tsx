@@ -16,6 +16,7 @@ import type { PublicRoomType } from "../types/public";
 type DisplayRoom = {
   id: string;
   name: string;
+  slug: string;
   category: string;
   description: string;
   amenities: string[];
@@ -23,6 +24,44 @@ type DisplayRoom = {
   tax: string;
   detailsUrl: string;
   image: string;
+};
+
+const legacyRoomCopy: Record<string, { category: string; description: string; amenities: string[] }> = {
+  vajra: {
+    category: "Premium Rooms",
+    description:
+      "Our Vajra Premium Rooms are designed to provide a serene and sophisticated environment for our guests.",
+    amenities: ["Centralized air conditioning", "32” LED TV", "Mini fridge", "In-room dining service"],
+  },
+  garuda: {
+    category: "Luxury Rooms",
+    description:
+      "Our Garuda Luxury Rooms offer a blend of opulence and comfort, perfect for guests seeking a more spacious and luxurious experience.",
+    amenities: [
+      "Centralized air conditioning",
+      "32” LED TV",
+      "24-hour hot water shower",
+      "Electronic safety locker",
+    ],
+  },
+  arohana: {
+    category: "Balcony Rooms",
+    description:
+      "The Arohana Balcony Rooms are designed for guests who appreciate the beauty of nature and desire a tranquil retreat.",
+    amenities: ["Centralized air conditioning", "32” LED TV", "Office desk and chair", "High-speed Wi-Fi"],
+  },
+  madhurya: {
+    category: "Junior Suite",
+    description:
+      "Our Madhurya Junior Suites are perfect for guests seeking a more spacious and luxurious accommodation.",
+    amenities: ["Office desk and chair", "Bath kit and self-care kit", "In-room dining service", "Electronic safety locker"],
+  },
+  maayukha: {
+    category: "Suite Rooms",
+    description:
+      "The Maayukha Suite Rooms are the epitome of luxury and sophistication. These expansive suites are designed to provide the ultimate in comfort and style, with a range of premium amenities and personalized services.",
+    amenities: ["Electronic safety locker", "Office desk and chair", "Centralized air conditioning", "43” LED TV"],
+  },
 };
 
 function RoomStage({ rooms, activeIndex }: { rooms: DisplayRoom[]; activeIndex: number }) {
@@ -92,12 +131,16 @@ export function Rooms() {
   const showcase = useRef<HTMLDivElement>(null);
   const displayRooms: DisplayRoom[] = managedRooms.map((room) => {
     const rate = room.rate_plans[0];
+    const legacyCopy = legacyRoomCopy[room.slug];
     return {
       id: room.id,
       name: room.name,
-      category: "Room",
-      description: room.description,
-      amenities: room.amenities.map((amenity) => amenity.name),
+      slug: room.slug,
+      category: legacyCopy?.category ?? "Room",
+      description: room.description || legacyCopy?.description || "Hotel accommodation at PNS Nakshatra.",
+      amenities: room.amenities.length
+        ? room.amenities.map((amenity) => amenity.name)
+        : (legacyCopy?.amenities ?? []),
       price: rate
         ? new Intl.NumberFormat("en-IN", {
             style: "currency",
@@ -106,7 +149,7 @@ export function Rooms() {
           }).format(Number(rate.basePrice))
         : "Contact us",
       tax: rate ? `${rate.taxPercent}% tax` : "Rate on request",
-      detailsUrl: `#room-${room.slug}`,
+      detailsUrl: "#room-comparison",
       image: room.images.find((image) => image.isPrimary)?.url ?? room.images[0]?.url ?? "",
     };
   });
@@ -270,83 +313,55 @@ export function Rooms() {
                     No public rooms are currently available.
                   </p>
                 ) : (
-                  managedRooms.map((room, index) => (
+                  displayRooms.map((room, index) => (
                     <article
                       id={`room-${room.slug}`}
                       key={room.id}
-                      className="border-t border-gold/40 py-12 text-white"
+                      className="flex min-h-[31rem] flex-col justify-center border-t border-gold/40 py-16 text-[var(--color-ivory)] lg:min-h-[42rem] lg:py-24"
                       data-room-index={index}
                     >
                       <p className="eyebrow text-gold">
-                        {String(index + 1).padStart(2, "0")} /{" "}
-                        {String(managedRooms.length).padStart(2, "0")}
+                        {String(index + 1).padStart(2, "0")} / {String(displayRooms.length).padStart(2, "0")} · {room.category}
                       </p>
-                      <h3 className="mt-4 font-display text-[clamp(3rem,7vw,6rem)] leading-none">
+                      <h3 className="mt-4 font-display text-[clamp(3.2rem,7vw,7rem)] leading-[0.86] text-[var(--color-ivory)]">
                         {room.name}
                       </h3>
-                      <p className="mt-5 max-w-xl text-sm leading-relaxed text-white/75">
-                        {room.description || "Hotel accommodation at PNS Nakshatra."}
+                      <p className="mt-7 max-w-lg text-base leading-relaxed text-[var(--color-ivory)]/80">
+                        {room.description}
                       </p>
-                      <p className="mt-5 text-sm text-gold">
-                        Up to {room.max_occupancy} guests · {room.max_adults} adults ·{" "}
-                        {room.max_children} children
-                      </p>
-                      {room.bed_configuration ? (
-                        <p className="mt-2 text-sm text-white/70">Beds: {room.bed_configuration}</p>
-                      ) : null}
-                      {room.room_size_sqm ? (
-                        <p className="mt-2 text-sm text-white/70">{room.room_size_sqm} sqm</p>
-                      ) : null}
-                      {(() => {
-                        const primary = room.images.find((item) => item.isPrimary) ?? room.images[0];
-                        const cardImageUrl = safePublicImageUrl(primary?.url);
-                        return cardImageUrl ? (
-                          <img
-                            src={cardImageUrl}
-                            alt={primary?.altText || room.name}
-                            loading="lazy"
-                            className="mt-6 aspect-[16/10] w-full object-cover"
-                          />
-                        ) : null;
-                      })()}
-                      <ul className="mt-5 grid gap-2 text-sm text-white/75 sm:grid-cols-2">
-                        {room.amenities.map((amenity) => (
-                          <li key={amenity.id} className="flex items-center gap-2">
-                            <Check className="size-3.5 text-gold" />
-                            {amenity.name}
-                          </li>
-                        ))}
-                      </ul>
-                      {room.specifications.length ? (
-                        <dl className="mt-5 grid gap-2 text-sm text-white/70 sm:grid-cols-2">
-                          {room.specifications.map((specification) => (
-                            <div key={specification.name} className="flex gap-2">
-                              <dt>{specification.name}:</dt>
-                              <dd>
-                                {typeof specification.value === "boolean"
-                                  ? specification.value
-                                    ? "Yes"
-                                    : "No"
-                                  : typeof specification.value === "object" &&
-                                      specification.value !== null
-                                    ? JSON.stringify(specification.value)
-                                    : String(specification.value)}
-                              </dd>
-                            </div>
+                      {room.amenities.length ? (
+                        <ul className="mt-8 grid max-w-lg gap-x-8 gap-y-3 border-y border-gold/30 py-5 text-sm text-[var(--color-ivory)]/85 sm:grid-cols-2">
+                          {room.amenities.map((amenity) => (
+                            <li key={amenity} className="flex gap-2">
+                              <Check className="mt-1 size-3.5 shrink-0 text-gold" />
+                              {amenity}
+                            </li>
                           ))}
-                        </dl>
+                        </ul>
                       ) : null}
-                      <p className="mt-5 text-sm text-white/75">
-                        From {displayRooms[index]?.price ?? "Contact us"} / night ·{" "}
-                        {displayRooms[index]?.tax}
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() => openBooking(undefined, room.id)}
-                        className="luxury-button luxury-button-hover mt-7 px-5 py-3"
-                      >
-                        Check availability
-                      </button>
+                      <div className="mt-7 flex flex-wrap items-end justify-between gap-5">
+                        <div>
+                          <p className="eyebrow text-[var(--color-ivory)]/85">
+                            From {room.price} / night
+                          </p>
+                          <p className="mt-1 text-xs text-[var(--color-ivory)]/70">{room.tax}</p>
+                        </div>
+                        <div className="flex flex-wrap gap-4">
+                          <a
+                            href={room.detailsUrl}
+                            className="luxury-button-ghost px-5 py-3"
+                          >
+                            Room details <ArrowUpRight className="ml-2 inline size-4" />
+                          </a>
+                          <button
+                            type="button"
+                            onClick={() => openBooking(undefined, room.id)}
+                            className="luxury-button luxury-button-hover px-5 py-3"
+                          >
+                            Book this room
+                          </button>
+                        </div>
+                      </div>
                     </article>
                   ))
                 )}
@@ -355,7 +370,10 @@ export function Rooms() {
           </div>
         </section>
 
-        <section className="mx-auto max-w-[1400px] px-6 py-24 lg:px-12 lg:py-36">
+        <section
+          id="room-comparison"
+          className="mx-auto max-w-[1400px] px-6 py-24 lg:px-12 lg:py-36"
+        >
           <p className="eyebrow text-gold">Find your perfect stay</p>
           <h2 className="mt-4 max-w-3xl font-display text-5xl leading-none text-ink lg:text-7xl">
             A considered <span className="italic text-gold">comparison.</span>

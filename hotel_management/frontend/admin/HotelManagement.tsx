@@ -304,6 +304,7 @@ export function HotelManagement({ permissions }: { permissions: string[] }) {
   const canRoomCreate = permissions.includes("rooms.create");
   const canRoomEdit = permissions.includes("rooms.update");
   const canRoomArchive = permissions.includes("rooms.archive");
+  const canManageRoomImages = permissions.includes("rooms.images.manage");
   const canInventoryManage = permissions.includes("rooms.inventory.manage");
   const canBanquetRead = permissions.includes("banquet.read");
   const canBanquetCreate = permissions.includes("banquet.create");
@@ -348,6 +349,8 @@ export function HotelManagement({ permissions }: { permissions: string[] }) {
     null,
   );
   const [form, setForm] = useState<RecordForm>(blankRoom);
+  const [initialRoomImageUrl, setInitialRoomImageUrl] = useState("");
+  const [initialRoomImageFile, setInitialRoomImageFile] = useState<File | null>(null);
   const pageSize = 20;
 
   const load = useCallback(async () => {
@@ -471,9 +474,32 @@ export function HotelManagement({ permissions }: { permissions: string[] }) {
     }
   }
 
+  async function roomTypeImageExists(roomTypeId: string, attempts = 1) {
+    for (let attempt = 0; attempt < attempts; attempt += 1) {
+      try {
+        const response = await apiFetch(
+          `/hotel/admin/room-types/${encodeURIComponent(roomTypeId)}/images`,
+          { timeoutMs: 5_000 },
+        );
+        if (response.ok) {
+          const body = (await response.json().catch(() => ({}))) as { items?: { id: string }[] };
+          if ((body.items ?? []).length > 0) return true;
+        }
+      } catch {
+        // Upload confirmation is best effort; keep checking while the upload may still finish.
+      }
+      if (attempt + 1 < attempts) {
+        await new Promise((resolve) => window.setTimeout(resolve, 1_000));
+      }
+    }
+    return false;
+  }
+
   function beginCreate(kind: "room" | "hall" | "inventory") {
     setError(null);
     setNotice(null);
+    setInitialRoomImageUrl("");
+    setInitialRoomImageFile(null);
     setEditor({ kind });
     setForm(
       kind === "room"
@@ -581,9 +607,66 @@ export function HotelManagement({ permissions }: { permissions: string[] }) {
         body: JSON.stringify(payload),
       });
       if (!response.ok) throw new Error(await responseMessage(response));
+      let initialImageError: string | null = null;
+      if (kind === "room" && !id && (initialRoomImageFile || initialRoomImageUrl.trim())) {
+        const result = (await response.json()) as { item?: { id?: string } };
+        const roomTypeId = result.item?.id;
+        if (!roomTypeId) {
+          initialImageError = "The room type was created, but its ID was not returned for the image.";
+        } else {
+          let imageResponse: Response | null = null;
+          try {
+            const imagePath = `/hotel/admin/room-types/${roomTypeId}/images/${initialRoomImageFile ? "upload" : "url"}`;
+            if (initialRoomImageFile) {
+              const imageForm = new FormData();
+              imageForm.set("file", initialRoomImageFile);
+              imageForm.set("image_category", "gallery");
+              imageForm.set("alt_text", `${String(form["name"])} room`);
+              imageForm.set("display_order", "0");
+              imageForm.set("is_primary", "true");
+              imageResponse = await apiFetch(imagePath, {
+                method: "POST",
+                body: imageForm,
+                timeoutMs: 120_000,
+              });
+            } else {
+              imageResponse = await apiFetch(imagePath, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  image_url: initialRoomImageUrl.trim(),
+                  image_category: "gallery",
+                  alt_text: `${String(form["name"])} room`,
+                  display_order: 0,
+                  is_primary: true,
+                }),
+              });
+            }
+            if (!imageResponse.ok) throw new Error(await responseMessage(imageResponse));
+          } catch (reason) {
+            const isAmbiguousFailure =
+              reason instanceof TypeError ||
+              (reason instanceof Error && reason.name === "TimeoutError") ||
+              (imageResponse !== null && imageResponse.status >= 500);
+            const saved = await roomTypeImageExists(roomTypeId, isAmbiguousFailure ? 8 : 1);
+            if (!saved) {
+              initialImageError =
+                reason instanceof Error && reason.name === "TimeoutError"
+                  ? "Image upload confirmation timed out. Check Room Image Management before retrying."
+                  : reason instanceof Error
+                    ? reason.message
+                    : "Image could not be saved.";
+            }
+          }
+        }
+      }
       setEditor(null);
+      setInitialRoomImageUrl("");
+      setInitialRoomImageFile(null);
       setNotice(
-        `${kind === "room" ? "Room type" : kind === "hall" ? "Banquet hall" : "Physical room"} ${id ? "updated" : "created"}.`,
+        initialImageError
+          ? `Room type created, but its image could not be saved: ${initialImageError} Add it in Room Image Management.`
+          : `${kind === "room" ? "Room type" : kind === "hall" ? "Banquet hall" : "Physical room"} ${id ? "updated" : "created"}.`,
       );
       await load();
     } catch (reason) {
@@ -609,6 +692,27 @@ export function HotelManagement({ permissions }: { permissions: string[] }) {
       await load();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "The record could not be archived.");
+    }
+  }
+
+  async function deleteRoomType(room: RoomType) {
+    if (
+      !window.confirm(
+        `Permanently delete "${room.name}"? Room types with related inventory or booking data cannot be deleted.`,
+      )
+    )
+      return;
+    setError(null);
+    setNotice(null);
+    try {
+      const response = await apiFetch(`/hotel/admin/room-types/${room.id}`, {
+        method: "DELETE",
+      });
+      if (!response.ok) throw new Error(await responseMessage(response));
+      setNotice(`${room.name} has been deleted.`);
+      await load();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "The room type could not be deleted.");
     }
   }
 
@@ -848,6 +952,39 @@ export function HotelManagement({ permissions }: { permissions: string[] }) {
                 inventory={editor.kind === "inventory"}
                 roomTypes={inventoryRoomTypes}
               />
+              {editor.kind === "room" && !editor.id && canManageRoomImages ? (
+                <fieldset className="grid gap-3 rounded-lg border border-[var(--color-border-warm)] p-4 sm:grid-cols-2">
+                  <legend className="px-1 text-sm font-medium">Room type image (optional)</legend>
+                  <label className="grid gap-1 text-sm">
+                    Image URL
+                    <input
+                      type="url"
+                      value={initialRoomImageUrl}
+                      onChange={(event) => {
+                        setInitialRoomImageUrl(event.target.value);
+                        if (event.target.value) setInitialRoomImageFile(null);
+                      }}
+                      placeholder="https://example.com/room.webp"
+                      className="rounded-lg border border-[var(--color-border-warm)] bg-white px-3 py-2"
+                    />
+                  </label>
+                  <label className="grid gap-1 text-sm">
+                    Or upload an image
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp,image/avif"
+                      onChange={(event) => {
+                        setInitialRoomImageFile(event.currentTarget.files?.[0] ?? null);
+                        if (event.currentTarget.files?.[0]) setInitialRoomImageUrl("");
+                      }}
+                      className="rounded-lg border border-[var(--color-border-warm)] bg-white px-3 py-2"
+                    />
+                  </label>
+                  <p className="text-xs text-[var(--color-text-primary)]/60 sm:col-span-2">
+                    The image is linked to this room type and can be managed later in Room Image Management.
+                  </p>
+                </fieldset>
+              ) : null}
               <button
                 type="submit"
                 disabled={saving}
@@ -931,6 +1068,15 @@ export function HotelManagement({ permissions }: { permissions: string[] }) {
                                   className="rounded border border-red-200 px-2 py-1 text-xs text-red-700"
                                 >
                                   Archive
+                                </button>
+                              ) : null}
+                              {canRoomArchive ? (
+                                <button
+                                  type="button"
+                                  onClick={() => void deleteRoomType(room)}
+                                  className="rounded border border-red-200 px-2 py-1 text-xs text-red-700"
+                                >
+                                  Delete
                                 </button>
                               ) : null}
                               {!canRoomEdit && !canRoomArchive ? (
