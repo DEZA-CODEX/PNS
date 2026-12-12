@@ -12,6 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.cache import get_json, set_json
 from app.core.config import get_settings
 from app.core.database import _is_connectivity_error, get_db_session
 from app.core.dependencies import AdminContext, optional_admin_context, require_permission
@@ -558,6 +559,14 @@ async def _delete_hotel_image(
 
 @router.get("/public/rooms")
 async def public_rooms(db: Database, request: Request) -> dict[str, Any]:
+    cache_key = "hotel:public:rooms:v1"
+    cached = await get_json(cache_key)
+    if isinstance(cached, dict) and isinstance(cached.get("rooms"), list):
+        return {
+            "success": True,
+            "requestId": _request_id(request),
+            "rooms": cached["rooms"],
+        }
     try:
         result = await db.execute(text("""
             SELECT rt.id, rt.name, rt.slug, rt.description, rt.max_adults, rt.max_children,
@@ -621,6 +630,11 @@ async def public_rooms(db: Database, request: Request) -> dict[str, Any]:
         tasks = [sign_img(img) for room in rooms for img in room["images"]]
         if tasks:
             await asyncio.gather(*tasks)
+        await set_json(
+            cache_key,
+            {"rooms": rooms},
+            get_settings().redis_default_ttl,
+        )
         return {"success": True, "requestId": _request_id(request), "rooms": rooms}
     except Exception as error:
         raise _migration_required(error) from error
@@ -628,6 +642,14 @@ async def public_rooms(db: Database, request: Request) -> dict[str, Any]:
 
 @router.get("/public/banquets")
 async def public_banquets(db: Database, request: Request) -> dict[str, Any]:
+    cache_key = "hotel:public:banquets:v1"
+    cached = await get_json(cache_key)
+    if isinstance(cached, dict) and isinstance(cached.get("halls"), list):
+        return {
+            "success": True,
+            "requestId": _request_id(request),
+            "halls": cached["halls"],
+        }
     try:
         result = await db.execute(text("""
             SELECT h.id, h.name, h.slug, h.description, h.seating_capacity, h.min_guests,
@@ -689,6 +711,11 @@ async def public_banquets(db: Database, request: Request) -> dict[str, Any]:
         tasks = [sign_img(img) for hall in halls for img in hall["images"]]
         if tasks:
             await asyncio.gather(*tasks)
+        await set_json(
+            cache_key,
+            {"halls": halls},
+            get_settings().redis_default_ttl,
+        )
         return {"success": True, "requestId": _request_id(request), "halls": halls}
     except Exception as error:
         raise _migration_required(error) from error

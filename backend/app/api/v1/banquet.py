@@ -9,6 +9,8 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.cache import get_json, set_json
+from app.core.config import get_settings
 from app.core.database import get_db_session
 from app.core.exceptions import ImageManagementError, ServiceUnavailableError
 from app.core.responses import JSONResponse
@@ -27,6 +29,17 @@ def _is_undefined_table(error: SQLAlchemyError) -> bool:
 
 @router.get("/banquet")
 async def banquet(request: Request, db: Database) -> JSONResponse:
+    cache_key = "catalog:public:banquets:v1"
+    cached = await get_json(cache_key)
+    if isinstance(cached, dict) and isinstance(cached.get("halls"), list):
+        return JSONResponse(
+            {
+                "success": True,
+                "requestId": getattr(request.state, "request_id", "unknown"),
+                "halls": cached["halls"],
+            },
+            headers={"Cache-Control": "no-store"},
+        )
     try:
         result = await db.execute(
             text(
@@ -79,6 +92,7 @@ async def banquet(request: Request, db: Database) -> JSONResponse:
         ]
         if tasks:
             await asyncio.gather(*tasks)
+        await set_json(cache_key, {"halls": rows}, get_settings().redis_default_ttl)
         return JSONResponse(
             {
                 "success": True,

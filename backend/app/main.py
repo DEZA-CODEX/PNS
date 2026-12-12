@@ -28,7 +28,7 @@ from app.api.diagnostics import router as diagnostics_router
 from app.api.converter import router as converter_router
 from app.api.v1.router import router as v1_router
 from app.core.config import get_settings
-from app.core.cache import close_redis
+from app.core.cache import close_redis, invalidate_pattern
 from app.core.database import close_database, get_engine
 from app.core.exceptions import APIError
 from app.core.rate_limit import login_rate_limiter
@@ -75,6 +75,22 @@ fastapi_app = FastAPI(
     openapi_url="/openapi.json" if settings.api_docs_enabled else None,
     lifespan=lifespan,
 )
+
+
+@fastapi_app.get("/models", include_in_schema=False)
+async def model_discovery() -> JSONResponse:
+    """Return an empty model catalog for clients probing an optional model API."""
+    return JSONResponse(
+        {
+            "object": "list",
+            "data": [],
+            "models": [],
+            "message": "No model-serving provider is configured.",
+        },
+        headers={"Cache-Control": "public, max-age=300"},
+    )
+
+
 fastapi_app.add_middleware(
     TrustedHostMiddleware, allowed_hosts=list(settings.allowed_hosts)
 )
@@ -174,6 +190,15 @@ async def request_context(request: Request, call_next):
                 )
 
     response = await call_next(request)
+    if (
+        request.method.upper() in _UNSAFE_METHODS
+        and response.status_code < 400
+        and request.url.path.startswith("/api/v1/hotel/admin/")
+    ):
+        # Hotel admin mutations can change catalog rows, prices, amenities,
+        # specifications, and gallery images returned by public pages.
+        await invalidate_pattern("hotel:public:*")
+        await invalidate_pattern("catalog:public:*")
     response.headers["X-Request-ID"] = request_id_value
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")

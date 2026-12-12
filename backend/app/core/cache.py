@@ -6,6 +6,7 @@ import logging
 from typing import Any, Awaitable, Callable, TypeVar
 
 import httpx
+from fastapi.encoders import jsonable_encoder
 from upstash_redis import AsyncRedis
 from upstash_redis.errors import UpstashError
 
@@ -144,7 +145,7 @@ async def set_json(
     ttl_seconds: int | None = None,
 ) -> None:
     try:
-        encoded = json.dumps(value, separators=(",", ":"))
+        encoded = json.dumps(jsonable_encoder(value), separators=(",", ":"))
     except (TypeError, ValueError):
         logger.warning("Redis cache value for %s could not be serialized.", _key(key))
         return

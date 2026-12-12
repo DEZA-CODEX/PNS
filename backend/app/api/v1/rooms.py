@@ -55,6 +55,17 @@ async def _resolve_gallery_urls(rows: list[dict]) -> list[dict]:
 
 @router.get("/rooms")
 async def rooms(request: Request, db: Database) -> JSONResponse:
+    cache_key = "catalog:public:rooms:v1"
+    cached = await get_json(cache_key)
+    if isinstance(cached, dict) and isinstance(cached.get("rooms"), list):
+        return JSONResponse(
+            {
+                "success": True,
+                "requestId": getattr(request.state, "request_id", "unknown"),
+                "rooms": cached["rooms"],
+            },
+            headers={"Cache-Control": "no-store"},
+        )
     try:
         result = await db.execute(
             text(
@@ -86,6 +97,7 @@ async def rooms(request: Request, db: Database) -> JSONResponse:
             )
         )
         items = await _resolve_gallery_urls([dict(row) for row in result.mappings().all()])
+        await set_json(cache_key, {"rooms": items}, get_settings().redis_default_ttl)
         return JSONResponse(
             {
                 "success": True,
