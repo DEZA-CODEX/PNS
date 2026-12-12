@@ -156,7 +156,7 @@ export function RoomImageManagement({ permissions = [] }: { permissions?: string
           response = await apiFetch(`${endpoint}/upload`, {
             method: "POST",
             body: form,
-            timeoutMs: 120_000,
+            timeoutMs: 180_000,
           });
         } else {
           response = await apiFetch(`${endpoint}/url`, {

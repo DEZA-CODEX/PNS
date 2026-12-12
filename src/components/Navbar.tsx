@@ -14,6 +14,12 @@ type NavbarRoom = {
   slug: string;
   images: Array<{ url: string; altText: string; isPrimary: boolean }>;
 };
+type NavbarBanquetHall = {
+  id: string;
+  name: string;
+  slug: string;
+  images: Array<{ url: string; altText: string; isPrimary: boolean }>;
+};
 
 const links = [
   { label: "Home", href: "/" },
@@ -37,20 +43,14 @@ const diningLinks = [
   { label: "Clinq", href: "/dining#clinq", description: "Casual bar & lounge" },
 ];
 
-const banquetLinks = [
-  {
-    label: "Explore banquet halls",
-    href: "/banquet#halls",
-    description: "Browse halls and event packages",
-  },
-];
-
 export function Navbar({ onBook }: { onBook: () => void }) {
   const [solid, setSolid] = useState(false);
   const [open, setOpen] = useState(false);
   const [galleryOpen, setGalleryOpen] = useState(false);
   const [rooms, setRooms] = useState<NavbarRoom[]>([]);
   const [roomsLoading, setRoomsLoading] = useState(true);
+  const [halls, setHalls] = useState<NavbarBanquetHall[]>([]);
+  const [hallsLoading, setHallsLoading] = useState(true);
   const pathname = usePathname();
 
   useEffect(() => {
@@ -76,6 +76,33 @@ export function Navbar({ onBook }: { onBook: () => void }) {
     image: safePublicImageUrl(
       apiResourceUrl(
         room.images.find((image) => image.isPrimary)?.url ?? room.images[0]?.url ?? "",
+      ),
+    ),
+  }));
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void apiFetch("/hotel/public/banquets", { signal: controller.signal, silent: true })
+      .then(async (response) => {
+        if (!response.ok) return;
+        const payload = (await response.json().catch(() => ({}))) as {
+          halls?: NavbarBanquetHall[];
+        };
+        if (!controller.signal.aborted) setHalls(payload.halls ?? []);
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (!controller.signal.aborted) setHallsLoading(false);
+      });
+    return () => controller.abort();
+  }, []);
+
+  const banquetLinks = halls.map((hall) => ({
+    ...hall,
+    href: `/banquet#hall-${encodeURIComponent(hall.slug)}`,
+    image: safePublicImageUrl(
+      apiResourceUrl(
+        hall.images.find((image) => image.isPrimary)?.url ?? hall.images[0]?.url ?? "",
       ),
     ),
   }));
@@ -204,18 +231,29 @@ export function Navbar({ onBook }: { onBook: () => void }) {
                   </div>
                 ) : l.label === "Banquet" ? (
                   <div className="pointer-events-none absolute left-1/2 top-full z-[70] mt-0 w-[12.8rem] -translate-x-1/2 translate-y-2 border border-gold/40 bg-[var(--color-navy)] p-3 opacity-0 shadow-[var(--shadow-cinema)] transition-all group-hover:pointer-events-auto group-hover:translate-y-0 group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:translate-y-0 group-focus-within:opacity-100">
-                    {banquetLinks.map((item) => (
+                    {banquetLinks.map((hall) => (
                       <Link
-                        key={item.label}
-                        href={item.href}
-                        className="group/dropdown-item block px-3 py-2 text-[calc(0.75rem_+_2px)] font-semibold uppercase tracking-[0.12em] text-[var(--color-ivory)] transition-colors underline-offset-2 decoration-[1px] hover:bg-[color-mix(in_oklab,var(--color-ivory)_10%,transparent)] hover:text-gold hover:underline focus-visible:bg-[color-mix(in_oklab,var(--color-ivory)_10%,transparent)] focus-visible:text-gold"
+                        key={hall.id}
+                        href={hall.href}
+                        className="group/dropdown-item flex items-center gap-2 px-1 py-2 text-[calc(0.75rem_+_2px)] font-semibold uppercase tracking-[0.12em] text-[var(--color-ivory)] transition-colors hover:bg-[color-mix(in_oklab,var(--color-ivory)_10%,transparent)] hover:text-gold focus-visible:bg-[color-mix(in_oklab,var(--color-ivory)_10%,transparent)] focus-visible:text-gold"
                       >
-                        <span className="block">{item.label}</span>
-                        <span className="mt-1 block text-[calc(0.6rem_+_2px)] font-normal tracking-[0.08em] text-[var(--color-ivory)]/70 group-hover/dropdown-item:text-[var(--color-ivory)]">
-                          {item.description}
-                        </span>
+                        {hall.image ? (
+                          <img
+                            src={hall.image}
+                            alt={hall.images.find((image) => image.isPrimary)?.altText || hall.name}
+                            className="size-12 shrink-0 rounded object-cover"
+                          />
+                        ) : (
+                          <span aria-hidden="true" className="size-12 shrink-0 rounded bg-white/10" />
+                        )}
+                        <span className="min-w-0 flex-1 truncate">{hall.name}</span>
                       </Link>
                     ))}
+                    {!hallsLoading && banquetLinks.length === 0 ? (
+                      <p className="px-1 py-2 text-xs text-[var(--color-ivory)]/70">
+                        No public banquet halls are available.
+                      </p>
+                    ) : null}
                   </div>
                 ) : null}
               </div>
@@ -380,16 +418,30 @@ export function Navbar({ onBook }: { onBook: () => void }) {
                 Banquet
               </Link>
               <div className="mt-3 grid gap-2 pl-3">
-                {banquetLinks.map((item) => (
+                {banquetLinks.map((hall) => (
                   <Link
-                    key={item.label}
-                    href={item.href}
+                    key={hall.id}
+                    href={hall.href}
                     onClick={() => setOpen(false)}
-                    className="eyebrow text-[calc(var(--type-label)_+_2px)] text-[var(--color-navy-soft)] transition-colors hover:text-[var(--color-navy)] hover:underline"
+                    className="flex items-center gap-3 text-[calc(var(--type-label)_+_2px)] text-[var(--color-navy-soft)] transition-colors hover:text-[var(--color-navy)] hover:underline"
                   >
-                    {item.label}
+                    {hall.image ? (
+                      <img
+                        src={hall.image}
+                        alt={hall.images.find((image) => image.isPrimary)?.altText || hall.name}
+                        className="size-12 shrink-0 rounded object-cover"
+                      />
+                    ) : (
+                      <span aria-hidden="true" className="size-12 shrink-0 rounded bg-navy/10" />
+                    )}
+                    <span>{hall.name}</span>
                   </Link>
                 ))}
+                {!hallsLoading && banquetLinks.length === 0 ? (
+                  <span className="text-sm text-[var(--color-navy-soft)]">
+                    No public banquet halls are available.
+                  </span>
+                ) : null}
               </div>
             </div>
           ) : (

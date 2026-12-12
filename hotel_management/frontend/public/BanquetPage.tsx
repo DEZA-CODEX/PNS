@@ -279,6 +279,7 @@ export function Banquet() {
               ) : (
                 halls.map((hall, index) => (
                   <article
+                    id={`hall-${hall.slug}`}
                     key={hall.id}
                     className="group overflow-hidden border border-gold/20 bg-[#0a2448] transition-transform duration-700 [transform:perspective(1200px)_rotateX(0deg)] hover:-translate-y-2 hover:[transform:perspective(1200px)_rotateX(2deg)]"
                     data-reveal

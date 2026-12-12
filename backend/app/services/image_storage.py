@@ -10,7 +10,7 @@ from app.core.config import get_settings
 from app.core.exceptions import ImageManagementError
 
 logger = logging.getLogger("pns.image_storage")
-_TIMEOUT_SECONDS = 20.0
+_TIMEOUT = httpx.Timeout(connect=15.0, read=120.0, write=120.0, pool=15.0)
 
 
 @dataclass(frozen=True)
@@ -136,7 +136,7 @@ async def _request(
     json: dict | None = None,
 ) -> httpx.Response:
     try:
-        async with httpx.AsyncClient(timeout=_TIMEOUT_SECONDS, follow_redirects=False) as client:
+        async with httpx.AsyncClient(timeout=_TIMEOUT, follow_redirects=False) as client:
             return await client.request(method, url, headers=headers, content=content, json=json)
     except httpx.RequestError as error:
         logger.warning("Supabase Storage request failed (%s).", type(error).__name__)
@@ -214,11 +214,28 @@ async def upload_object(path: str, data: bytes, *, upsert: bool = False) -> str:
         path,
         len(data),
     )
-    response = await _request("POST", endpoint, headers=headers, content=data)
-    if response.status_code not in {200, 201}:
+    upload_timed_out = False
+    try:
+        response = await _request("POST", endpoint, headers=headers, content=data)
+    except ImageManagementError as error:
+        # Storage may persist the object and then time out while returning its
+        # response. Verify the unique object path before treating that as a failure.
+        upload_timed_out = True
+        try:
+            uploaded_after_timeout = await get_object(path)
+        except ImageManagementError:
+            raise error
+        if uploaded_after_timeout != data:
+            raise error
+        logger.warning(
+            "Supabase Storage upload response timed out, but the object was verified (path=%s).",
+            path,
+        )
+        response = None
+    if response is not None and response.status_code not in {200, 201}:
         raise _storage_failure(response, "upload")
 
-    verified = await get_object(path)
+    verified = uploaded_after_timeout if upload_timed_out else await get_object(path)
     if verified != data:
         try:
             await delete_object(path)

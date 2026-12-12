@@ -355,6 +355,7 @@ async def _save_hotel_image(
     is_primary: bool,
 ) -> dict[str, Any]:
     storage_path = None
+    storage_upload_confirmed = False
     resolved_url = image_url
     try:
         exists_check = await db.execute(
@@ -371,6 +372,7 @@ async def _save_hotel_image(
                 f"uploads/hotel/{owner_table.removeprefix('pns_')}/{owner_id}/{stored_name}"
             )
             resolved_url = await upload_object(storage_path, processed_data)
+            storage_upload_confirmed = True
             image_url = None
         if not image_url and not storage_path:
             raise HTTPException(status_code=422, detail="Provide an image file or URL.")
@@ -416,7 +418,7 @@ async def _save_hotel_image(
         return {"success": True, "requestId": _request_id(request), "item": item}
     except Exception as error:
         await db.rollback()
-        if storage_path:
+        if storage_path and storage_upload_confirmed:
             try:
                 await delete_object(storage_path)
             except Exception:
@@ -2657,13 +2659,15 @@ async def list_banquet_hall_images(
     hall_id: UUID,
     db: Database,
     request: Request,
-    _: Annotated[AdminContext, Depends(require_permission("banquet.read"))],
 ) -> dict[str, Any]:
+    await _require_any_permission(request, db, ("banquet.read", "banquet.images.manage"))
     try:
         return await _list_hotel_images(
             db, request, owner_id=hall_id,
             table="public.pns_banquet_images", owner_column="hall_id",
         )
+    except HTTPException:
+        raise
     except Exception as error:
         raise _migration_required(error) from error
 

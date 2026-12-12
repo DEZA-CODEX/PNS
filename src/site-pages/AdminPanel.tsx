@@ -30,6 +30,7 @@ import {
 import { useState } from "react";
 import { AdminAccessManagement } from "@/admin/AdminAccessManagement";
 import { AdminBackgroundJobs } from "@/admin/AdminBackgroundJobs";
+import { BanquetManagementPanel } from "@/admin/BanquetManagementPanel";
 import { DiningImageManagement } from "@/admin/DiningImageManagement";
 import { RoomImageManagement } from "@/admin/RoomImageManagement";
 import { authService } from "@/admin/auth/services/authService";
@@ -39,6 +40,7 @@ import { HotelManagement } from "../../hotel_management/frontend/admin/HotelMana
 const navSections = [
   ["Dashboard", Home],
   ["Hotel Management", BedDouble],
+  ["Banquet Management", BedDouble],
   ["Room Image Management", ImageIcon],
   ["Dining Image Management", Utensils],
   ["Users and Groups", Users],
@@ -139,6 +141,15 @@ export function AdminPanel({
   const canHotelManagement = permissions.some(
     (permission) => permission.startsWith("rooms.") || permission.startsWith("banquet."),
   );
+  const canBanquetManagement = permissions.some((permission) =>
+    [
+      "banquet.read",
+      "banquet.create",
+      "banquet.update",
+      "banquet.archive",
+      "banquet.images.manage",
+    ].includes(permission),
+  );
   const canUsersOrGroups =
     permissions.includes("users.read") || permissions.includes("groups.read");
 
@@ -156,6 +167,8 @@ export function AdminPanel({
               .filter(([label]) =>
                 label === "Hotel Management"
                   ? canHotelManagement
+                  : label === "Banquet Management"
+                    ? canBanquetManagement
                   : label === "Room Image Management"
                     ? permissions.includes("rooms.read")
                     : label === "Dining Image Management"
@@ -174,6 +187,7 @@ export function AdminPanel({
                     if (
                       label === "Dashboard" ||
                       (label === "Hotel Management" && canHotelManagement) ||
+                      (label === "Banquet Management" && canBanquetManagement) ||
                       (label === "Room Image Management" &&
                         permissions.includes("rooms.read")) ||
                       (label === "Dining Image Management" &&
@@ -262,6 +276,9 @@ export function AdminPanel({
 
           {activeSection === "Hotel Management" && canHotelManagement ? (
             <HotelManagement permissions={permissions} />
+          ) : null}
+          {activeSection === "Banquet Management" && canBanquetManagement ? (
+            <BanquetManagementPanel permissions={permissions} />
           ) : null}
           {activeSection === "Room Image Management" &&
           permissions.includes("rooms.read") ? (

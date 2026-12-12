@@ -299,7 +299,15 @@ function FormFields({
   );
 }
 
-export function HotelManagement({ permissions }: { permissions: string[] }) {
+export function HotelManagement({
+  permissions,
+  initialTab,
+  tabOnly = false,
+}: {
+  permissions: string[];
+  initialTab?: Tab;
+  tabOnly?: boolean;
+}) {
   const canRoomRead = permissions.includes("rooms.read");
   const canRoomCreate = permissions.includes("rooms.create");
   const canRoomEdit = permissions.includes("rooms.update");
@@ -310,6 +318,7 @@ export function HotelManagement({ permissions }: { permissions: string[] }) {
   const canBanquetCreate = permissions.includes("banquet.create");
   const canBanquetEdit = permissions.includes("banquet.update");
   const canBanquetArchive = permissions.includes("banquet.archive");
+  const canManageBanquetImages = permissions.includes("banquet.images.manage");
   const hasAnyHotelPermission = permissions.some(
     (permission) => permission.startsWith("rooms.") || permission.startsWith("banquet."),
   );
@@ -325,12 +334,19 @@ export function HotelManagement({ permissions }: { permissions: string[] }) {
       ] as const,
     [canBanquetRead, canInventoryManage, canRoomRead, hasAnyHotelPermission],
   );
-  const visibleTabs = useMemo(() => tabs.filter(([, , visible]) => visible), [tabs]);
+  const visibleTabs = useMemo(() => {
+    const permittedTabs = tabs.filter(([, , visible]) => visible);
+    return tabOnly && initialTab
+      ? permittedTabs.filter(([value]) => value === initialTab)
+      : permittedTabs;
+  }, [initialTab, tabOnly, tabs]);
 
-  const [tab, setTab] = useState<Tab>(() => visibleTabs[0]?.[0] ?? "overview");
-  const activeTab: Tab = visibleTabs.some(([value]) => value === tab)
-    ? tab
-    : (visibleTabs[0]?.[0] ?? "overview");
+  const [tab, setTab] = useState<Tab>(() => initialTab ?? visibleTabs[0]?.[0] ?? "overview");
+  const activeTab: Tab = tabOnly && initialTab
+    ? initialTab
+    : visibleTabs.some(([value]) => value === tab)
+      ? tab
+      : (visibleTabs[0]?.[0] ?? "overview");
   const loadControllerRef = useRef<AbortController | null>(null);
   const [overview, setOverview] = useState<Record<string, number> | null>(null);
   const [rooms, setRooms] = useState<RoomType[]>([]);
@@ -351,6 +367,8 @@ export function HotelManagement({ permissions }: { permissions: string[] }) {
   const [form, setForm] = useState<RecordForm>(blankRoom);
   const [initialRoomImageUrl, setInitialRoomImageUrl] = useState("");
   const [initialRoomImageFile, setInitialRoomImageFile] = useState<File | null>(null);
+  const [initialHallImageUrl, setInitialHallImageUrl] = useState("");
+  const [initialHallImageFile, setInitialHallImageFile] = useState<File | null>(null);
   const pageSize = 20;
 
   const load = useCallback(async () => {
@@ -495,11 +513,34 @@ export function HotelManagement({ permissions }: { permissions: string[] }) {
     return false;
   }
 
+  async function banquetHallImageExists(hallId: string, attempts = 1) {
+    for (let attempt = 0; attempt < attempts; attempt += 1) {
+      try {
+        const response = await apiFetch(
+          `/hotel/admin/banquet-halls/${encodeURIComponent(hallId)}/images`,
+          { timeoutMs: 5_000 },
+        );
+        if (response.ok) {
+          const body = (await response.json().catch(() => ({}))) as { items?: { id: string }[] };
+          if ((body.items ?? []).length > 0) return true;
+        }
+      } catch {
+        // Upload confirmation is best effort; keep checking while the upload may still finish.
+      }
+      if (attempt + 1 < attempts) {
+        await new Promise((resolve) => window.setTimeout(resolve, 1_000));
+      }
+    }
+    return false;
+  }
+
   function beginCreate(kind: "room" | "hall" | "inventory") {
     setError(null);
     setNotice(null);
     setInitialRoomImageUrl("");
     setInitialRoomImageFile(null);
+    setInitialHallImageUrl("");
+    setInitialHallImageFile(null);
     setEditor({ kind });
     setForm(
       kind === "room"
@@ -562,6 +603,10 @@ export function HotelManagement({ permissions }: { permissions: string[] }) {
         is_active: room.is_active,
       });
     }
+      setInitialRoomImageUrl("");
+      setInitialRoomImageFile(null);
+      setInitialHallImageUrl("");
+      setInitialHallImageFile(null);
   }
 
   async function saveRecord(event: React.FormEvent<HTMLFormElement>) {
@@ -608,6 +653,7 @@ export function HotelManagement({ permissions }: { permissions: string[] }) {
       });
       if (!response.ok) throw new Error(await responseMessage(response));
       let initialImageError: string | null = null;
+      let initialHallImageError: string | null = null;
       if (kind === "room" && !id && (initialRoomImageFile || initialRoomImageUrl.trim())) {
         const result = (await response.json()) as { item?: { id?: string } };
         const roomTypeId = result.item?.id;
@@ -659,12 +705,67 @@ export function HotelManagement({ permissions }: { permissions: string[] }) {
             }
           }
         }
+      } else if (kind === "hall" && !id && (initialHallImageFile || initialHallImageUrl.trim())) {
+        const result = (await response.json()) as { item?: { id?: string } };
+        const hallId = result.item?.id;
+        if (!hallId) {
+          initialHallImageError = "The banquet hall was created, but its ID was not returned for the image.";
+        } else {
+          let imageResponse: Response | null = null;
+          try {
+            const imagePath = `/hotel/admin/banquet-halls/${hallId}/images/${initialHallImageFile ? "upload" : "url"}`;
+            if (initialHallImageFile) {
+              const imageForm = new FormData();
+              imageForm.set("file", initialHallImageFile);
+              imageForm.set("image_category", "gallery");
+              imageForm.set("alt_text", `${String(form["name"])} banquet hall`);
+              imageForm.set("display_order", "0");
+              imageForm.set("is_primary", "true");
+              imageResponse = await apiFetch(imagePath, {
+                method: "POST",
+                body: imageForm,
+                timeoutMs: 120_000,
+              });
+            } else {
+              imageResponse = await apiFetch(imagePath, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  image_url: initialHallImageUrl.trim(),
+                  image_category: "gallery",
+                  alt_text: `${String(form["name"])} banquet hall`,
+                  display_order: 0,
+                  is_primary: true,
+                }),
+              });
+            }
+            if (!imageResponse.ok) throw new Error(await responseMessage(imageResponse));
+          } catch (reason) {
+            const isAmbiguousFailure =
+              reason instanceof TypeError ||
+              (reason instanceof Error && reason.name === "TimeoutError") ||
+              (imageResponse !== null && imageResponse.status >= 500);
+            const saved = await banquetHallImageExists(hallId, isAmbiguousFailure ? 8 : 1);
+            if (!saved) {
+              initialHallImageError =
+                reason instanceof Error && reason.name === "TimeoutError"
+                  ? "Image upload confirmation timed out. Check Banquet Management → Banquet images before retrying."
+                  : reason instanceof Error
+                    ? reason.message
+                    : "Image could not be saved.";
+            }
+          }
+        }
       }
       setEditor(null);
       setInitialRoomImageUrl("");
       setInitialRoomImageFile(null);
+      setInitialHallImageUrl("");
+      setInitialHallImageFile(null);
       setNotice(
-        initialImageError
+        initialHallImageError
+          ? `Banquet hall created, but its image could not be saved: ${initialHallImageError} Add it in Banquet Management → Banquet images.`
+          : initialImageError
           ? `Room type created, but its image could not be saved: ${initialImageError} Add it in Room Image Management.`
           : `${kind === "room" ? "Room type" : kind === "hall" ? "Banquet hall" : "Physical room"} ${id ? "updated" : "created"}.`,
       );
@@ -764,32 +865,34 @@ export function HotelManagement({ permissions }: { permissions: string[] }) {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap gap-2" role="tablist" aria-label="Hotel management areas">
-        {visibleTabs.map(([value, label]) => (
-          <button
-            key={value}
-            id={`hotel-tab-${value}`}
-            type="button"
-            role="tab"
-            aria-selected={activeTab === value}
-            aria-controls="hotel-tabpanel"
-            onClick={() => {
-              setTab(value);
-              setOffset(0);
-              setEditor(null);
-              setError(null);
-              setNotice(null);
-            }}
-            className={`rounded-lg px-4 py-2 text-xs uppercase tracking-[0.12em] ${
-              activeTab === value
-                ? "bg-[#051838] text-white"
-                : "border border-[var(--color-border-warm)]"
-            }`}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
+      {!tabOnly ? (
+        <div className="flex flex-wrap gap-2" role="tablist" aria-label="Hotel management areas">
+          {visibleTabs.map(([value, label]) => (
+            <button
+              key={value}
+              id={`hotel-tab-${value}`}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === value}
+              aria-controls="hotel-tabpanel"
+              onClick={() => {
+                setTab(value);
+                setOffset(0);
+                setEditor(null);
+                setError(null);
+                setNotice(null);
+              }}
+              className={`rounded-lg px-4 py-2 text-xs uppercase tracking-[0.12em] ${
+                activeTab === value
+                  ? "bg-[#051838] text-white"
+                  : "border border-[var(--color-border-warm)]"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      ) : null}
 
       {error ? (
         <div
@@ -982,6 +1085,39 @@ export function HotelManagement({ permissions }: { permissions: string[] }) {
                   </label>
                   <p className="text-xs text-[var(--color-text-primary)]/60 sm:col-span-2">
                     The image is linked to this room type and can be managed later in Room Image Management.
+                  </p>
+                </fieldset>
+              ) : null}
+              {editor.kind === "hall" && !editor.id && canManageBanquetImages ? (
+                <fieldset className="grid gap-3 rounded-lg border border-[var(--color-border-warm)] p-4 sm:grid-cols-2">
+                  <legend className="px-1 text-sm font-medium">Banquet hall image (optional)</legend>
+                  <label className="grid gap-1 text-sm">
+                    Image URL
+                    <input
+                      type="url"
+                      value={initialHallImageUrl}
+                      onChange={(event) => {
+                        setInitialHallImageUrl(event.target.value);
+                        if (event.target.value) setInitialHallImageFile(null);
+                      }}
+                      placeholder="https://example.com/banquet-hall.webp"
+                      className="rounded-lg border border-[var(--color-border-warm)] bg-white px-3 py-2"
+                    />
+                  </label>
+                  <label className="grid gap-1 text-sm">
+                    Or upload an image
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp,image/avif"
+                      onChange={(event) => {
+                        setInitialHallImageFile(event.currentTarget.files?.[0] ?? null);
+                        if (event.currentTarget.files?.[0]) setInitialHallImageUrl("");
+                      }}
+                      className="rounded-lg border border-[var(--color-border-warm)] bg-white px-3 py-2"
+                    />
+                  </label>
+                  <p className="text-xs text-[var(--color-text-primary)]/60 sm:col-span-2">
+                    The image is linked to this hall and can be managed later in Banquet Management → Banquet images.
                   </p>
                 </fieldset>
               ) : null}

@@ -218,8 +218,8 @@ export function ImageManagementControls({
           method: "POST",
           headers: requestHeaders,
           body: form,
-          timeoutMs: 120_000,
-          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(120_000)]),
+          timeoutMs: 180_000,
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(180_000)]),
         });
         const body = (await response.json().catch(() => ({}))) as {
           detail?: string;
