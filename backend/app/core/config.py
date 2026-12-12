@@ -157,7 +157,7 @@ class Settings(BaseSettings):
         gt=0,
     )
     converter_max_file_bytes: int = Field(
-        default=6 * 1024 * 1024,
+        default=48 * 1024 * 1024,
         validation_alias="PNS_CONVERTER_MAX_FILE_BYTES",
         gt=0,
     )

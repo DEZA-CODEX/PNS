@@ -15,7 +15,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import { converterFetch } from "@/lib/converter-client";
 
-const MAX_FILE_BYTES = 6 * 1024 * 1024;
+const MAX_FILE_BYTES = 48 * 1024 * 1024;
 const MAX_POLL_DURATION_MS = 10 * 60 * 1000;
 
 type ConversionStatus = "Waiting" | "Processing" | "Completed" | "Failed";
@@ -197,7 +197,7 @@ export function ImageConverter() {
       messages.push(`Unsupported file type: ${rejectedType.join(", ")}`);
     }
     if (rejectedSize.length) {
-      messages.push(`Exceeds 6 MB per-file limit: ${rejectedSize.join(", ")}`);
+      messages.push(`Exceeds 48 MiB per-file limit: ${rejectedSize.join(", ")}`);
     }
     setError(messages.length ? messages.join(". ") : null);
     if (accepted.length) {
@@ -450,7 +450,7 @@ export function ImageConverter() {
                 className="hidden"
               />
               <p className="mt-4 text-xs text-[#46536b]">
-                JPEG, PNG, WebP, GIF, TIFF, BMP, and AVIF · Up to 6 MB per image
+                JPEG, PNG, WebP, GIF, TIFF, BMP, and AVIF · Up to 48 MiB per image
               </p>
             </div>
 

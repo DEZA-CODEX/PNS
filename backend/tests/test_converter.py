@@ -135,6 +135,17 @@ def test_converter_preserves_transparency_and_outputs_webp() -> None:
         assert image.mode == "RGBA"
 
 
+def test_converter_accepts_files_larger_than_six_mib(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    data = image_bytes() + b"\0" * (6 * 1024 * 1024)
+    monkeypatch.delenv("PNS_CONVERTER_MAX_FILE_BYTES", raising=False)
+    settings = Settings(_env_file=None)
+    converted = convert_image(data, settings)
+    with Image.open(io.BytesIO(converted)) as image:
+        assert image.format == "WEBP"
+
+
 @pytest.mark.parametrize("image_format", ["JPEG", "PNG", "WEBP", "GIF", "TIFF", "BMP"])
 def test_converter_supports_static_formats(image_format: str) -> None:
     converted = convert_image(image_bytes(image_format))

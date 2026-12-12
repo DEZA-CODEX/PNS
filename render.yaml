@@ -28,7 +28,7 @@ services:
       - key: PNS_BACKGROUND_JOB_RETENTION_DAYS
         value: "30"
       - key: PNS_CONVERTER_MAX_FILE_BYTES
-        value: "6291456"
+        value: "50331648"
       - key: PNS_CONVERTER_MAX_REQUEST_BYTES
         value: "67108864"
       - key: PNS_CONVERTER_MAX_BATCH_MEMORY_BYTES
