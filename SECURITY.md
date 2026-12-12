@@ -2,7 +2,7 @@
 
 ## Reporting a Vulnerability
 
-If you discover a security vulnerability in the Hotel PNS Nakshatra web application or API, please report it privately to **fo@hotelpnsnakshatra.com** with a clear description of the issue and steps to reproduce.
+If you discover a security vulnerability in the Hotel PNS Nakshatra web application or API, please report it privately to **dezacodex@gmail.com** with a clear description of the issue and steps to reproduce.
 
 Please do not disclose unpatched vulnerabilities publicly before they are acknowledged and remediated.
 
