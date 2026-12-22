@@ -167,4 +167,5 @@ Additional endpoints are `GET /convert/{batch_id}/status`,
 `DELETE /convert/{batch_id}` for explicit cleanup. Download responses are generated from the
 temporary WebP bytes and never reconvert the originals. Railway service creation and Vercel
 environment-variable checks are documented in
-[docs/PNS_RAILWAY_DEPLOYMENT.md](./docs/PNS_RAILWAY_DEPLOYMENT.md).
+[docs/PNS_RAILWAY_DEPLOYMENT.md](./docs/PNS_RAILWAY_DEPLOYMENT.md)....?//
+
