@@ -47,17 +47,6 @@ function hotelDateTime(date: string, time: string | undefined, fallback: "14:00"
   return `${date}T${normalizeTime(time, fallback)}+05:30`;
 }
 
-function formatDisplayTime(time: string | undefined, fallback: string): string {
-  if (!time || !/^\d{2}:\d{2}/u.test(time.trim())) return fallback;
-  const [hoursStr, minutesStr] = time.trim().split(":");
-  const hours = Number(hoursStr);
-  const minutes = Number(minutesStr);
-  if (!Number.isFinite(hours) || !Number.isFinite(minutes)) return fallback;
-  const period = hours >= 12 ? "PM" : "AM";
-  const twelve = hours % 12 === 0 ? 12 : hours % 12;
-  return `${twelve}:${String(minutes).padStart(2, "0")} ${period}`;
-}
-
 function formatLocalIsoDate(date: Date): string {
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, "0");
@@ -108,7 +97,6 @@ export function RoomReservationPanel({
     );
   }, [initialRoomId, rawRoomTypes, rooms]);
   const [roomTypeId, setRoomTypeId] = useState(defaultRoomId);
-  const [ratePlanId, setRatePlanId] = useState("");
   const [checkIn, setCheckIn] = useState(details?.checkIn ?? "");
   const [checkOut, setCheckOut] = useState(details?.checkOut ?? "");
   const [adults, setAdults] = useState(details?.adults ?? 2);
@@ -132,7 +120,7 @@ export function RoomReservationPanel({
     : defaultRoomId;
   const selectedRoom = rooms.find((room) => room.id === activeRoomTypeId);
   const ratePlans = selectedRoom?.rate_plans ?? [];
-  const selectedRatePlan = ratePlans.find((plan) => plan.id === ratePlanId) ?? ratePlans[0];
+  const selectedRatePlan = ratePlans[0];
 
   const stayChanged = () => {
     idempotencyKey.current = null;
@@ -158,8 +146,8 @@ export function RoomReservationPanel({
 
   async function checkAvailability(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!activeRoomTypeId || !checkIn || !checkOut || !selectedRatePlan) {
-      setError("Choose a room type, rate, and valid stay dates.");
+    if (!activeRoomTypeId || !checkIn || !checkOut) {
+      setError("Choose a room type and valid stay dates.");
       return;
     }
     if (checkIn < todayIso) {
@@ -175,8 +163,8 @@ export function RoomReservationPanel({
     setQuote(null);
     setBookingReference(null);
     try {
-      const checkInAt = hotelDateTime(checkIn, selectedRatePlan.checkInTime, "14:00");
-      const checkOutAt = hotelDateTime(checkOut, selectedRatePlan.checkOutTime, "11:00");
+      const checkInAt = hotelDateTime(checkIn, selectedRatePlan?.checkInTime, "14:00");
+      const checkOutAt = hotelDateTime(checkOut, selectedRatePlan?.checkOutTime, "11:00");
       const params = new URLSearchParams({
         room_type_id: activeRoomTypeId,
         check_in_at: checkInAt,
@@ -193,6 +181,7 @@ export function RoomReservationPanel({
         setError("There are not enough rooms for those dates and guests.");
         return;
       }
+      if (!selectedRatePlan) return;
       const quoteResponse = await responseBody(
         await apiFetch("/hotel/public/room-quote", {
           method: "POST",
@@ -349,31 +338,12 @@ export function RoomReservationPanel({
                   onChange={(event) => {
                     stayChanged();
                     setRoomTypeId(event.target.value);
-                    setRatePlanId("");
                   }}
                   className={fieldClass}
                 >
                   {rooms.map((room) => (
                     <option key={room.id} value={room.id}>
                       {room.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="text-sm">
-                Rate plan
-                <select
-                  required
-                  value={selectedRatePlan?.id ?? ""}
-                  onChange={(event) => {
-                    stayChanged();
-                    setRatePlanId(event.target.value);
-                  }}
-                  className={fieldClass}
-                >
-                  {ratePlans.map((plan) => (
-                    <option key={plan.id} value={plan.id}>
-                      {plan.name} · {money(plan.basePrice, plan.currency)} / night
                     </option>
                   ))}
                 </select>
@@ -455,10 +425,6 @@ export function RoomReservationPanel({
                   className={fieldClass}
                 />
               </label>
-              <p className="self-end pb-3 text-xs text-white/60">
-                Check-in {formatDisplayTime(selectedRatePlan?.checkInTime, "2:00 PM")} · Check-out{" "}
-                {formatDisplayTime(selectedRatePlan?.checkOutTime, "11:00 AM")} IST
-              </p>
             </div>
 
             {availableRooms !== null ? (
@@ -560,10 +526,14 @@ export function RoomReservationPanel({
             <div className="flex flex-wrap gap-3">
               <button
                 type="submit"
-                disabled={busy || ratePlans.length === 0}
+                disabled={busy}
                 className="rounded-lg bg-[#cda95c] px-5 py-3 text-sm font-semibold text-[#051838] disabled:opacity-50"
               >
-                {busy ? "Checking..." : "Check availability and price"}
+                {busy
+                  ? "Checking..."
+                  : ratePlans.length > 0
+                    ? "Check availability and price"
+                    : "Check availability"}
               </button>
               {quote ? (
                 <button
@@ -578,7 +548,8 @@ export function RoomReservationPanel({
             </div>
             {ratePlans.length === 0 ? (
               <p className="text-sm text-amber-200">
-                No public rates are configured for this room type.
+                No public rates are configured. You can still check availability; pricing and
+                reservations require a rate plan.
               </p>
             ) : null}
           </form>

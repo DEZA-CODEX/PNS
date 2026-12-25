@@ -744,7 +744,13 @@ async def _room_quote_data(db: AsyncSession, payload: RoomQuotePayload) -> dict[
         or payload.children > room_type["max_children"] * payload.rooms
         or payload.adults + payload.children > room_type["max_occupancy"] * payload.rooms
     ):
-        raise HTTPException(status_code=422, detail="Guest count exceeds this room type's capacity.")
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "Guest count exceeds the capacity of the selected room count. "
+                "Increase Rooms to add another room of the same room type, then check again."
+            ),
+        )
 
     tz_name = get_settings().hotel_timezone
     local_in = to_hotel_local(payload.check_in_at, tz_name)
@@ -885,7 +891,13 @@ async def public_room_availability(
             or children > room_type["max_children"] * rooms
             or adults + children > room_type["max_occupancy"] * rooms
         ):
-            raise HTTPException(status_code=422, detail="Guest count exceeds this room type's capacity.")
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "Guest count exceeds the capacity of the selected room count. "
+                    "Increase Rooms to add another room of the same room type, then check again."
+                ),
+            )
         result = await db.execute(text("""
             SELECT count(*) FROM public.pns_rooms r
             WHERE r.room_type_id = :room_type_id
