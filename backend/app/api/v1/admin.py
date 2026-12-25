@@ -1190,7 +1190,7 @@ def _image_router(collection: str) -> None:
                     )
                 except APIError:
                     logger.exception(
-                        "Could not restore a Storage object after image deletion could not be committed."
+                        "Could not restore a local image file after image deletion could not be committed."
                     )
             raise
         if storage_cleanup and storage_cleanup.get("record_id"):
@@ -1200,7 +1200,7 @@ def _image_router(collection: str) -> None:
             if remaining is not None:
                 raise ImageManagementError(
                     "database_delete_unverified",
-                    "The Storage object was removed, but the image mapping still exists.",
+                    "The local image file was removed, but the image mapping still exists.",
                     503,
                 )
         try:

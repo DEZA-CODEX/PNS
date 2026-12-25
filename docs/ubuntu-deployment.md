@@ -30,7 +30,7 @@ writable by it:
 ```sh
 sudo adduser --system --group --home /opt/pns pns
 sudo chown -R pns:pns /opt/pns
-sudo -u pns install -d /opt/pns/public/uploads
+sudo -u pns install -d '/opt/pns/image imagement'
 ```
 
 Create each private environment file only if it does not already exist. Populate them directly on
@@ -52,13 +52,15 @@ NEXT_PUBLIC_API_BASE_URL=https://your-domain.example/api/v1
 
 In `backend/.env`, set `APP_ENV=production`, `FRONTEND_URL=https://your-domain.example`,
 `CORS_ORIGINS=https://your-domain.example`, `DATABASE_URL` to the existing Supabase PostgreSQL
-connection string, the existing Supabase Storage bucket settings, and
+connection string and
 `PNS_ALLOWED_HOSTS=localhost,127.0.0.1,your-domain.example`. Set
 `PNS_SECURE_COOKIES=true` when serving HTTPS. Keep all database credentials in the backend
-environment file only. Configure `SUPABASE_URL`, `SUPABASE_SECRET_KEY`, and
-`SUPABASE_STORAGE_BUCKET`; set `SUPABASE_STORAGE_PUBLIC=true` only when that existing bucket is
-public. `PNS_IMAGE_STORAGE_DIR` is only used by the one-time legacy image migration; new uploads
-are stored in Supabase Storage. Redis is optional for a single backend instance; set
+environment file only. New image uploads are stored under `/opt/pns/image imagement` and served
+through FastAPI. Mount persistent disk storage at that path before using uploads in production,
+because files on an ephemeral deployment filesystem are lost on restart or redeploy. To copy
+existing Supabase objects before removing the Supabase storage credentials, run
+`python -m app.cli migrate-supabase-images` from the backend directory while those credentials
+and the database connection are configured. Redis is optional for a single backend instance; set
 `REDIS_URL` only when a shared Redis service is available. Do not configure or create a local
 database.
 

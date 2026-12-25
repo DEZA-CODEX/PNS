@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { apiResourceUrl } from "@/lib/api-client";
 import { ImageManagementControls } from "@/admin/ImageManagementControls";
 import { diningImageRepository, getDiningImageCounts } from "@/services/roomImageRepository";
 import { useDiningImageLibrary } from "@/hooks/useDiningImages";
@@ -285,7 +286,7 @@ export function DiningImageManagement({ permissions = [] }: { permissions?: stri
                   </div>
                 ) : (
                   <img
-                    src={image.url}
+                    src={apiResourceUrl(image.url)}
                     alt={image.altText}
                     loading="lazy"
                     width="1200"

@@ -1690,7 +1690,7 @@ function MediaWorkspace({
   }
 
   async function deleteImage(image: Item) {
-    if (!window.confirm("Delete this hotel image from Storage and its metadata?")) return;
+    if (!window.confirm("Delete this hotel image from the local image folder and its metadata?")) return;
     await feedback.perform(async () => {
       await request(`/hotel/admin/${prefix}-images/${image.id}`, { method: "DELETE" });
       await load();
@@ -1702,7 +1702,7 @@ function MediaWorkspace({
       <section className="rounded-xl border border-[var(--color-border-warm)] bg-white/40 p-5">
         <h3 className="text-lg font-semibold">Hotel images and gallery</h3>
         <p className="mt-1 text-sm text-muted-foreground">
-          Upload validated images to Supabase Storage or add an external URL; mark primary images
+          Upload validated images to the local image folder or add an external URL; mark primary images
           and reorder the gallery.
         </p>
         <div className="mt-4 max-w-md">

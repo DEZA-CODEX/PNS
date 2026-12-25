@@ -799,7 +799,7 @@ export function HotelManagement({
   async function deleteRoomType(room: RoomType) {
     if (
       !window.confirm(
-        `Permanently delete "${room.name}"? Room types with related inventory or booking data cannot be deleted.`,
+        `Permanently delete "${room.name}" and its room images? Room types with related inventory or booking data cannot be deleted.`,
       )
     )
       return;
@@ -814,6 +814,27 @@ export function HotelManagement({
       await load();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "The room type could not be deleted.");
+    }
+  }
+
+  async function deleteBanquetHall(hall: BanquetHall) {
+    if (
+      !window.confirm(
+        `Permanently delete "${hall.name}"? Halls with related booking data cannot be deleted.`,
+      )
+    )
+      return;
+    setError(null);
+    setNotice(null);
+    try {
+      const response = await apiFetch(`/hotel/admin/banquet-halls/${hall.id}`, {
+        method: "DELETE",
+      });
+      if (!response.ok) throw new Error(await responseMessage(response));
+      setNotice(`${hall.name} has been deleted.`);
+      await load();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "The banquet hall could not be deleted.");
     }
   }
 
@@ -1372,6 +1393,15 @@ export function HotelManagement({
                                   className="rounded border border-red-200 px-2 py-1 text-xs text-red-700"
                                 >
                                   Archive
+                                </button>
+                              ) : null}
+                              {canBanquetArchive ? (
+                                <button
+                                  type="button"
+                                  onClick={() => void deleteBanquetHall(hall)}
+                                  className="rounded border border-red-200 px-2 py-1 text-xs text-red-700"
+                                >
+                                  Delete
                                 </button>
                               ) : null}
                               {!canBanquetEdit && !canBanquetArchive ? (

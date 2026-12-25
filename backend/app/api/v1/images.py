@@ -4,7 +4,7 @@ import re
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Request
-from fastapi.responses import Response
+from fastapi.responses import FileResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.cache import get_json, set_json
@@ -17,6 +17,7 @@ from app.services.image_service import (
     list_images,
     validate_collection_category,
 )
+from app.services.image_storage import local_object_path
 
 router = APIRouter()
 Database = Annotated[AsyncSession, Depends(get_db_session)]
@@ -24,6 +25,28 @@ _ALLOWED_IMAGE_MEDIA_TYPES = frozenset(
     {"image/webp", "image/jpeg", "image/png", "image/gif", "image/avif"}
 )
 _LOCATION_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_FILE_MEDIA_TYPES = {
+    ".webp": "image/webp",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".gif": "image/gif",
+    ".avif": "image/avif",
+}
+
+
+@router.get("/images/file/{image_path:path}", name="local_image_file", include_in_schema=False)
+async def local_image_file(image_path: str) -> FileResponse:
+    path = local_object_path(image_path)
+    media_type = _FILE_MEDIA_TYPES.get(path.suffix.lower(), "application/octet-stream")
+    return FileResponse(
+        path,
+        media_type=media_type,
+        headers={
+            "Cache-Control": "public, max-age=3600",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @router.get(

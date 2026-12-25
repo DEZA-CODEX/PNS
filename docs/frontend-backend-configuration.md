@@ -15,10 +15,10 @@ values must never be copied into the frontend environment.
 | `CORS_ORIGINS`             | FastAPI      | Comma-separated exact browser origins allowed to call the API with credentials.                          |
 | `PNS_ALLOWED_HOSTS`        | FastAPI      | Comma-separated API hostnames accepted by FastAPI's host validation.                                     |
 | `DATABASE_URL`             | FastAPI only | PostgreSQL connection string for the existing Supabase database.                                         |
-| `SUPABASE_URL`             | FastAPI only | Supabase project origin used by the backend Storage REST API.                                             |
-| `SUPABASE_SECRET_KEY`      | FastAPI only | Secret/service-role key used only by FastAPI to manage bucket objects.                                    |
-| `SUPABASE_STORAGE_BUCKET`  | FastAPI only | Existing Storage bucket name; the application does not create buckets.                                     |
-| `SUPABASE_STORAGE_PUBLIC`  | FastAPI only | Set `true` only for a public bucket; defaults to `false` and serves bytes through FastAPI.                  |
+| `SUPABASE_URL`             | FastAPI only | Supabase project origin used only by the one-time image copy command.                                      |
+| `SUPABASE_SECRET_KEY`      | FastAPI only | Secret/service-role key used only by the one-time image copy command.                                      |
+| `SUPABASE_STORAGE_BUCKET`  | FastAPI only | Existing Storage bucket name used only by the one-time image copy command.                                 |
+| `PNS_IMAGE_STORAGE_DIR`    | FastAPI      | Local image directory; defaults to the repository root's `image imagement` folder.                         |
 | `PNS_SECURE_COOKIES`       | FastAPI      | Explicitly overrides the Secure cookie flag. Use `true` over HTTPS.                                      |
 | `PNS_COOKIE_SAMESITE`      | FastAPI      | `lax` by default; use `none` only for cross-site HTTPS deployments.                                      |
 | `PNS_COOKIE_DOMAIN`        | FastAPI      | Optional cookie domain, e.g. a shared parent domain for frontend/API subdomains.                         |
@@ -52,10 +52,7 @@ FRONTEND_URL=http://localhost:3000
 CORS_ORIGINS=http://localhost:3000
 PNS_ALLOWED_HOSTS=localhost,127.0.0.1
 DATABASE_URL=
-SUPABASE_URL=https://your-project.supabase.co
-SUPABASE_SECRET_KEY=your-backend-only-secret-key
-SUPABASE_STORAGE_BUCKET=your-existing-image-bucket
-SUPABASE_STORAGE_PUBLIC=false
+PNS_IMAGE_STORAGE_DIR=../image imagement
 ```
 
 Install backend dependencies with `python -m pip install -r requirements-dev.txt` from `backend/`.
@@ -79,10 +76,7 @@ FRONTEND_URL=https://your-frontend-domain.example
 CORS_ORIGINS=https://your-frontend-domain.example
 PNS_ALLOWED_HOSTS=your-backend-hostname.example
 DATABASE_URL=your-database-url
-SUPABASE_URL=https://your-project.supabase.co
-SUPABASE_SECRET_KEY=your-backend-only-secret-key
-SUPABASE_STORAGE_BUCKET=your-existing-image-bucket
-SUPABASE_STORAGE_PUBLIC=false
+PNS_IMAGE_STORAGE_DIR=/persistent/path/image-imagement
 PNS_SECURE_COOKIES=true
 PNS_COOKIE_SAMESITE=none
 PNS_SESSION_DURATION_MINUTES=480
@@ -97,13 +91,14 @@ REDIS_ENABLED=true
 Keep the real database URL only in the backend environment. `CORS_ORIGINS` accepts comma-separated exact origins (scheme and
 optional port, no path); `PNS_ALLOWED_HOSTS` accepts comma-separated hostnames only. Neither
 setting accepts wildcards. Do not use `0.0.0.0` as an allowed public host.
-Create or select the intended bucket in the Supabase project before enabling uploads; the backend
-does not create buckets. Keep `SUPABASE_SECRET_KEY` in the backend Vercel project only and never
-in a `NEXT_PUBLIC_*` variable. Private buckets are supported: FastAPI reads the object with the
-backend key, while public buckets return verified Supabase public URLs. Objects retain the
-existing `uploads/room/<category>/...` and `uploads/dining/<category>/...` paths. Check the bucket's
-actual access setting before setting `SUPABASE_STORAGE_PUBLIC=true`; no bucket is declared by
-this repository.
+Managed room and dining images are stored under `uploads/<collection>/<category>/`. Hotel room
+type images use `uploads/rooms/<room name>/`, and banquet images use
+`uploads/banquet/<hall name>/`, all inside the backend's local `image imagement` directory and
+served through FastAPI. Entity folders are created and removed by the room and banquet admin
+operations. Set `PNS_IMAGE_STORAGE_DIR` on the backend only when the directory needs a different
+absolute path. Run `python -m app.cli migrate-supabase-images` to copy remaining Supabase objects,
+then `python -m app.cli migrate-entity-image-folders` to move existing hotel images and create
+folders for database entities.
 
 When server-side Next.js pages or route handlers need cached API data, configure these variables
 independently in the frontend Vercel project:
@@ -119,14 +114,13 @@ REDIS_ENABLED=true
 The frontend Redis helper is server-only and is not imported by Client Components. Browser
 requests for dynamic admin-managed image metadata continue to call FastAPI directly; those
 records are cached in the backend namespace. Hero images remain bundled in the code manifest and
-never use Redis or the database. Redis stores metadata only, not Supabase Storage image binaries
-or admin sessions. Cache failures fail open to the normal API/database path.
+never use Redis or the database. Redis stores metadata only, not local image binaries or admin
+sessions. Cache failures fail open to the normal API/database path.
 
-The configured Supabase project was inspected and contains an existing public `pns-images` bucket.
-The local `backend/.env` uses `SUPABASE_STORAGE_BUCKET=pns-images` and
-`SUPABASE_STORAGE_PUBLIC=true`; configure the same values in the backend Vercel project if it uses
-this project and bucket. The frontend CSP permits HTTP(S) image sources because admins may enter
-external image URLs; browser mixed-content rules still apply to HTTP images on HTTPS pages.
+Supabase storage settings are needed only while running `python -m app.cli migrate-supabase-images`
+to copy any remaining bucket objects. They are not used when the app serves images. The frontend
+CSP permits HTTP(S) image sources because admins may enter external image URLs; browser
+mixed-content rules still apply to HTTP images on HTTPS pages.
 
 Because `NEXT_PUBLIC_API_BASE_URL` is a public build-time variable, rebuild/redeploy Next.js after
 changing it. The frontend and backend Vercel projects deploy independently. After changing

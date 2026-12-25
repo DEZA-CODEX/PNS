@@ -63,4 +63,4 @@ Admin login remains synchronous: the frontend calls `/api/v1/admin/auth/login`, 
 - Dispatch runs every `PNS_CELERY_JOB_DISPATCH_INTERVAL_SECONDS` (default 30 seconds). Terminal cleanup runs daily at `PNS_CELERY_JOB_CLEANUP_HOUR` / `PNS_CELERY_JOB_CLEANUP_MINUTE` UTC (defaults 03:15).
 - The checked-in Railway configuration sets dispatch to 30 seconds, routes maintenance tasks to `pns-maintenance`, runs one Beat replica, and mounts its schedule at `/data/celerybeat-schedule`. The worker listens to both configured queues. Confirm these remain the active deployment settings.
 
-No email, image transformation, or report task is configured because no matching workflow currently exists. Image uploads continue using the existing request flow and Supabase Storage behavior.
+No email, image transformation, or report task is configured because no matching workflow currently exists. Image uploads continue using the existing request flow and local image directory.

@@ -5,7 +5,7 @@
 - **Frontend:** Next.js 16 App Router and React, using the existing PNS design system and `apiFetch` client.
 - **Backend:** FastAPI with the existing async SQLAlchemy database session, admin session authentication, RBAC dependencies, and audit logger.
 - **Database:** PostgreSQL/Supabase schema expressed by the migrations under `supabase/migrations/`.
-- **Image storage:** Existing server-side Supabase Storage helpers and image processing service.
+- **Image storage:** Local backend image directory and image processing service.
 - **Background jobs:** Existing Redis/Celery application and maintenance queue.
 
 Hotel frontend code is centralized here where framework boundaries allow it. Backend modules live under `backend/hotel_management/`; Next.js route adapters, shared admin dashboard code, FastAPI router registration, Celery configuration, Supabase migration discovery, and shared backend tests remain in their framework-required locations.
@@ -77,7 +77,7 @@ The routes are registered under `/api/v1/hotel/`. OpenAPI inspection confirmed t
 | Room operations | `/admin/room-specifications`, `/admin/room-types/{id}/specifications`, `/admin/room-rate-plans`, `/admin/room-rate-plans/{id}/daily-rates` | GET/POST/PATCH/PUT/DELETE/archive as applicable |
 | Room scheduling | `/admin/room-reservations`, `/admin/room-blocks` | GET/PATCH, GET/POST, cancel blocks |
 | Room media | `/admin/room-types/{id}/images`, `/upload`, `/url`, `/admin/room-images/{id}` | GET/POST/PATCH/DELETE |
-| Banquet admin | `/admin/banquet-halls`, `/admin/banquet-specifications`, `/admin/banquet-halls/{id}/specifications` | GET/POST/PATCH/PUT/archive |
+| Banquet admin | `/admin/banquet-halls`, `/admin/banquet-specifications`, `/admin/banquet-halls/{id}/specifications` | GET/POST/PATCH/PUT/archive/delete |
 | Banquet operations | `/admin/banquet-packages`, `/admin/banquet-rate-plans` | GET/POST/PATCH/archive |
 | Banquet scheduling | `/admin/banquet-calendar`, `/admin/banquet-reservations`, `/admin/banquet-blocks` | GET/PATCH, GET/POST, cancel blocks |
 | Banquet media | `/admin/banquet-halls/{id}/images`, `/upload`, `/url`, `/admin/banquet-images/{id}` | GET/POST/PATCH/DELETE |
@@ -98,7 +98,7 @@ The schema covers room types, physical rooms, specifications/assignments, room i
 
 ## Storage, authentication, and background processing
 
-- Room/banquet images support upload or HTTP(S) URL, primary image selection, gallery/reference category, display order, and alt text. Uploads are content-type checked, bounded by the existing configured upload limit, processed by the existing image service, and stored using the existing Supabase Storage helpers. Metadata and object deletion/cleanup are handled together.
+- Room/banquet images support upload or HTTP(S) URL, primary image selection, gallery/reference category, display order, and alt text. Uploads are content-type checked, bounded by the existing configured upload limit, processed by the existing image service, and stored in `image imagement/uploads/rooms/<room name>/` or `image imagement/uploads/banquet/<hall name>/`. Entity folders are created and deleted with their database records. Metadata and local file deletion/cleanup are handled together.
 - Admin routes use the existing authentication/RBAC system and room/banquet-specific permissions. OpenAPI permission/dependency tests pass; no live role-based browser/API session test was performed.
 - `pns.tasks.expire_hotel_booking_holds` is registered on the existing Celery app, routed to `pns-maintenance`, and scheduled every 60 seconds. It expires room/banquet holds and related booking holds. The task was not executed against a live database or Redis broker.
 
@@ -116,7 +116,7 @@ The schema covers room types, physical rooms, specifications/assignments, room i
 | Backend regression tests | PARTIAL | 133 passed; the AVIF image-processing test fails because the installed Pillow AVIF plugin cannot decode the generated AVIF data in this Windows environment. Other backend tests passed. |
 | Room CRUD/inventory | IMPLEMENTED, NOT LIVE-TESTED | Admin UI and permission-protected API paths are present; no database mutations were made. |
 | Specifications and pricing | IMPLEMENTED, NOT LIVE-TESTED | Admin CRUD/assignment/rate/date-rate endpoints and UI are present; migration/database behavior not exercised. |
-| Image uploads and deletion | IMPLEMENTED, NOT STORAGE-VERIFIED | Validation, metadata, Storage integration, and cleanup paths are implemented; no live Supabase Storage upload/delete was performed. |
+| Image uploads and deletion | IMPLEMENTED | Uploads use local named room/banquet folders, with folder lifecycle tied to entity create/delete operations. |
 | Room/banquet availability and booking conflicts | IMPLEMENTED, NOT DATABASE-VERIFIED | API workflows and migration constraints are present; requires PostgreSQL staging tests for conflicts/concurrency. |
 | Authentication/RBAC | PARTIAL | Admin dependencies and permission checks are registered and tested; role workflows were not run against live sessions. |
 | Redis/Celery | PARTIAL | Task registration, queue routing, and schedule tests pass; no live Redis worker/beat execution was performed. |
@@ -125,7 +125,7 @@ The schema covers room types, physical rooms, specifications/assignments, room i
 ## Outstanding issues and deployment readiness
 
 - Apply and validate migrations in a disposable/staging Supabase PostgreSQL database; then run CRUD, reservation, overlap/concurrency, and price snapshot integration tests there.
-- Verify Supabase Storage upload, signed/public URL retrieval, deletion, and failure cleanup with staging credentials.
+- Verify persistent local image uploads, serving, deletion, and cleanup on the deployment volume.
 - Run authenticated browser workflows, read-only/admin RBAC cases, and mobile/responsive checks against a running staging stack.
 - Run Redis/Celery worker and beat against staging and verify hold expiration.
 - Resolve the AVIF decoder failure in the current Windows environment or remove AVIF from the supported upload contract after an explicit product decision.

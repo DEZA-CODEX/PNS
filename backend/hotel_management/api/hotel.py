@@ -24,7 +24,15 @@ from app.core.rate_limit import (
 )
 from app.repositories.admin_repository import escape_ilike, write_audit_event
 from app.services.image_service import process_image_upload
-from app.services.image_storage import delete_object, get_object, resolve_object_url, upload_object
+from app.services.image_storage import (
+    delete_entity_image_folder,
+    delete_object,
+    ensure_entity_image_folder,
+    entity_folder_name,
+    get_object,
+    resolve_object_url,
+    upload_object,
+)
 from hotel_management.schemas.hotel import (
     BanquetBlockPayload,
     BanquetEnquiryPayload,
@@ -360,18 +368,19 @@ async def _save_hotel_image(
     resolved_url = image_url
     try:
         exists_check = await db.execute(
-            text(f"SELECT id FROM public.{owner_table} WHERE id = :id"),
+            text(f"SELECT id, name FROM public.{owner_table} WHERE id = :id"),
             {"id": owner_id},
         )
-        if exists_check.first() is None:
+        owner = exists_check.mappings().first()
+        if owner is None:
             raise HTTPException(status_code=404, detail="Hotel image owner not found.")
         if data is not None:
             processed_data, stored_name, _ = await asyncio.to_thread(
                 process_image_upload, data, filename
             )
-            storage_path = (
-                f"uploads/hotel/{owner_table.removeprefix('pns_')}/{owner_id}/{stored_name}"
-            )
+            image_folder = "rooms" if owner_table == "pns_room_types" else "banquet"
+            folder_name = entity_folder_name(str(owner["name"]))
+            storage_path = f"uploads/{image_folder}/{folder_name}/{stored_name}"
             resolved_url = await upload_object(storage_path, processed_data)
             storage_upload_confirmed = True
             image_url = None
@@ -1573,6 +1582,7 @@ async def create_room_type(
             str(row["id"]), "success", _request_id(request)
         )
         await db.commit()
+        ensure_entity_image_folder("rooms", str(row["name"]))
         return {"success": True, "requestId": _request_id(request), "item": dict(row)}
     except IntegrityError as error:
         await db.rollback()
@@ -1710,7 +1720,6 @@ async def delete_room_type(
               EXISTS (SELECT 1 FROM public.pns_rooms WHERE room_type_id = :id)
               OR EXISTS (SELECT 1 FROM public.pns_room_type_specifications WHERE room_type_id = :id)
               OR EXISTS (SELECT 1 FROM public.pns_room_type_amenities WHERE room_type_id = :id)
-              OR EXISTS (SELECT 1 FROM public.pns_room_images WHERE room_type_id = :id)
               OR EXISTS (SELECT 1 FROM public.pns_room_rate_plans WHERE room_type_id = :id)
               OR EXISTS (SELECT 1 FROM public.pns_booking_rooms WHERE room_type_id = :id)
               OR EXISTS (SELECT 1 FROM public.pns_room_blocks WHERE room_type_id = :id)
@@ -1718,7 +1727,7 @@ async def delete_room_type(
         if dependencies.scalar_one():
             raise HTTPException(
                 status_code=409,
-                detail="This room type has related inventory or booking data and cannot be deleted. Archive it instead.",
+                detail="This room type has related inventory or booking data and cannot be deleted. Its room images and image folder are removed when deletion succeeds.",
             )
 
         await db.execute(text(
@@ -1729,6 +1738,10 @@ async def delete_room_type(
             str(room_type_id), "success", _request_id(request)
         )
         await db.commit()
+        try:
+            delete_entity_image_folder("rooms", str(room_type["name"]))
+        except OSError:
+            logger.exception("Could not remove the deleted room type image folder (id=%s).", room_type_id)
         return {
             "success": True,
             "requestId": _request_id(request),
@@ -2840,6 +2853,7 @@ async def create_banquet_hall(
             str(row["id"]), "success", _request_id(request)
         )
         await db.commit()
+        ensure_entity_image_folder("banquet", str(row["name"]))
         return {"success": True, "requestId": _request_id(request), "item": dict(row)}
     except IntegrityError as error:
         await db.rollback()
@@ -2954,6 +2968,52 @@ async def archive_banquet_hall(
         return {"success": True, "requestId": _request_id(request), "item": dict(row)}
     except HTTPException:
         raise
+    except Exception as error:
+        await db.rollback()
+        raise _migration_required(error) from error
+
+
+@router.delete("/admin/banquet-halls/{hall_id}")
+async def delete_banquet_hall(
+    hall_id: UUID,
+    db: Database,
+    request: Request,
+    actor: Annotated[AdminContext, Depends(require_permission("banquet.archive"))],
+) -> dict[str, Any]:
+    try:
+        result = await db.execute(
+            text(
+                "DELETE FROM public.pns_banquet_halls "
+                "WHERE id = :id RETURNING id, name"
+            ),
+            {"id": hall_id},
+        )
+        hall = result.mappings().first()
+        if hall is None:
+            raise HTTPException(status_code=404, detail="Banquet hall not found.")
+        await write_audit_event(
+            db, actor.user["id"], "hotel.banquet_hall.delete", "banquet_hall",
+            str(hall_id), "success", _request_id(request)
+        )
+        await db.commit()
+        try:
+            delete_entity_image_folder("banquet", str(hall["name"]))
+        except OSError:
+            logger.exception("Could not remove the deleted banquet image folder (id=%s).", hall_id)
+        return {
+            "success": True,
+            "requestId": _request_id(request),
+            "item": {"id": str(hall_id), "name": hall["name"]},
+        }
+    except HTTPException:
+        await db.rollback()
+        raise
+    except IntegrityError as error:
+        await db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="This banquet hall has related booking data and cannot be deleted. Archive it instead.",
+        ) from error
     except Exception as error:
         await db.rollback()
         raise _migration_required(error) from error

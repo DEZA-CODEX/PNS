@@ -4,6 +4,7 @@ import ipaddress
 import os
 import re
 from functools import lru_cache
+from pathlib import Path
 from typing import Annotated, Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -122,7 +123,8 @@ class Settings(BaseSettings):
         default=30, validation_alias="PNS_BACKGROUND_JOB_RETENTION_DAYS", gt=0
     )
     image_storage_dir: str = Field(
-        default="../public/uploads", validation_alias="PNS_IMAGE_STORAGE_DIR"
+        default_factory=lambda: str(Path(__file__).resolve().parents[3] / "image imagement"),
+        validation_alias="PNS_IMAGE_STORAGE_DIR",
     )
     session_cookie_name: str = "pns_admin_session"
     session_duration_minutes: int = Field(
