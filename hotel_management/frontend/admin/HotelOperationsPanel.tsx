@@ -24,6 +24,8 @@ type Item = Record<string, unknown> & {
   extra_adult_price?: unknown;
   extra_child_price?: unknown;
   food_price_per_person?: unknown;
+  base_adults?: unknown;
+  tax_mode?: unknown;
   valid_from?: unknown;
   valid_to?: unknown;
   check_in_time?: unknown;
@@ -595,6 +597,8 @@ function RoomPricingWorkspace({
     extra_child_price: "0",
     food_price_per_person: "0",
     tax_percent: "0",
+    base_adults: "2",
+    tax_mode: "flat",
     currency: "INR",
     valid_from: "",
     valid_to: "",
@@ -673,6 +677,8 @@ function RoomPricingWorkspace({
               extra_child_price: Number(newPlan.extra_child_price),
               food_price_per_person: Number(newPlan.food_price_per_person),
               tax_percent: Number(newPlan.tax_percent),
+              base_adults: Number(newPlan.base_adults),
+              tax_mode: newPlan.tax_mode,
               currency: newPlan.currency,
               valid_from: newPlan.valid_from || null,
               valid_to: newPlan.valid_to || null,
@@ -745,6 +751,8 @@ function RoomPricingWorkspace({
       extra_child_price: String(plan.extra_child_price ?? "0"),
       food_price_per_person: String(plan.food_price_per_person ?? "0"),
       tax_percent: String(plan.tax_percent ?? "0"),
+      base_adults: String(plan.base_adults ?? "2"),
+      tax_mode: String(plan.tax_mode ?? "flat"),
       currency: String(plan.currency ?? "INR"),
       valid_from: String(plan.valid_from ?? "").slice(0, 10),
       valid_to: String(plan.valid_to ?? "").slice(0, 10),
@@ -873,6 +881,25 @@ function RoomPricingWorkspace({
               value={newPlan.tax_percent}
               onChange={(v) => setNewPlan({ ...newPlan, tax_percent: v })}
             />
+            <Field
+              label="Adults included per room"
+              type="number"
+              min={1}
+              step="1"
+              value={newPlan.base_adults}
+              onChange={(v) => setNewPlan({ ...newPlan, base_adults: v })}
+            />
+            <label className="text-sm">
+              Tax method
+              <select
+                value={newPlan.tax_mode}
+                onChange={(e) => setNewPlan({ ...newPlan, tax_mode: e.target.value })}
+                className="mt-1 w-full rounded-lg border px-3 py-2"
+              >
+                <option value="flat">Flat Tax %</option>
+                <option value="gst_slab">GST slab per room per night</option>
+              </select>
+            </label>
             <Field
               label="Currency"
               value={newPlan.currency}

@@ -50,6 +50,7 @@ from hotel_management.schemas.hotel import (
     RoomTypePayload,
 )
 from hotel_management.services.hotel_pricing import (
+    MAX_STAY_NIGHTS,
     calculate_banquet_quote,
     calculate_room_quote,
     get_hotel_timezone,
@@ -730,6 +731,40 @@ async def public_banquets(db: Database, request: Request) -> dict[str, Any]:
         raise _migration_required(error) from error
 
 
+# The only definition of "this physical room is free for this stay".
+# Housekeeping is checked at check-in, not when selling.
+_FREE_ROOM_SQL = """
+    r.room_type_id = :room_type_id
+    AND r.is_active AND r.operational_status = 'active'
+    AND NOT EXISTS (
+      SELECT 1 FROM public.pns_room_reservations rr
+      WHERE rr.room_id = r.id
+        AND rr.status IN ('held', 'confirmed', 'checked_in')
+        AND (rr.status <> 'held' OR rr.hold_expires_at > now())
+        AND rr.reserved_during && tstzrange(:check_in_at, :check_out_at, '[)')
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM public.pns_room_blocks rb
+      WHERE rb.room_id = r.id AND rb.status = 'active'
+        AND rb.blocked_during && tstzrange(:check_in_at, :check_out_at, '[)')
+    )
+"""
+
+
+async def _count_free_rooms(
+    db: AsyncSession, room_type_id: UUID, check_in_at: datetime, check_out_at: datetime
+) -> int:
+    result = await db.execute(
+        text(f"SELECT count(*) FROM public.pns_rooms r WHERE {_FREE_ROOM_SQL}"),
+        {
+            "room_type_id": room_type_id,
+            "check_in_at": check_in_at,
+            "check_out_at": check_out_at,
+        },
+    )
+    return int(result.scalar_one())
+
+
 def _minimum_rooms_for_guests(
     room_type: dict[str, Any], adults: int, children: int
 ) -> int | None:
@@ -788,13 +823,11 @@ async def _room_quote_data(db: AsyncSession, payload: RoomQuotePayload) -> dict[
     check_out_date = local_out.date()
     if check_out_date <= check_in_date:
         raise HTTPException(status_code=422, detail="The stay must include at least one night.")
-    today_local = datetime.now(get_hotel_timezone(tz_name)).date()
-    require_clean = check_in_date <= today_local
 
     rate_result = await db.execute(text("""
         SELECT id, room_type_id, meal_plan, pricing_unit, booking_mode, base_price,
                extra_adult_price, extra_child_price, food_price_per_person, tax_percent,
-               currency, check_in_time, check_out_time
+               currency, check_in_time, check_out_time, base_adults, tax_mode
         FROM public.pns_room_rate_plans
         WHERE id = :rate_plan_id AND room_type_id = :room_type_id AND is_active
           AND (valid_dates IS NULL OR valid_dates @>
@@ -813,31 +846,9 @@ async def _room_quote_data(db: AsyncSession, payload: RoomQuotePayload) -> dict[
     if rate_plan["pricing_unit"] != "night" or rate_plan["booking_mode"] not in {"overnight", "both"}:
         raise HTTPException(status_code=422, detail="This rate plan does not support overnight stays.")
 
-    availability = await db.execute(text("""
-        SELECT count(*) AS available_rooms
-        FROM public.pns_rooms r
-        WHERE r.room_type_id = :room_type_id
-          AND r.is_active AND r.operational_status = 'active'
-          AND (NOT :require_clean OR r.housekeeping_status IN ('clean', 'inspected'))
-          AND NOT EXISTS (
-            SELECT 1 FROM public.pns_room_reservations rr
-            WHERE rr.room_id = r.id
-              AND rr.status IN ('held', 'confirmed', 'checked_in')
-              AND (rr.status <> 'held' OR rr.hold_expires_at > now())
-              AND rr.reserved_during && tstzrange(:check_in_at, :check_out_at, '[)')
-          )
-          AND NOT EXISTS (
-            SELECT 1 FROM public.pns_room_blocks rb
-            WHERE rb.room_id = r.id AND rb.status = 'active'
-              AND rb.blocked_during && tstzrange(:check_in_at, :check_out_at, '[)')
-          )
-    """), {
-        "room_type_id": payload.room_type_id,
-        "require_clean": require_clean,
-        "check_in_at": payload.check_in_at,
-        "check_out_at": payload.check_out_at,
-    })
-    available_rooms = int(availability.scalar_one())
+    available_rooms = await _count_free_rooms(
+        db, payload.room_type_id, payload.check_in_at, payload.check_out_at
+    )
     if available_rooms < payload.rooms:
         raise HTTPException(
             status_code=409,
@@ -877,7 +888,6 @@ async def _room_quote_data(db: AsyncSession, payload: RoomQuotePayload) -> dict[
         "ratePlan": dict(rate_plan),
         "quote": quote,
         "availableRooms": available_rooms,
-        "requireClean": require_clean,
     }
 
 
@@ -904,9 +914,11 @@ async def public_room_availability(
     today_local = datetime.now(get_hotel_timezone(tz_name)).date()
     if local_in.date() < today_local:
         raise HTTPException(status_code=422, detail="Check-in date cannot be in the past.")
-    if local_out.date() <= local_in.date():
+    nights = (local_out.date() - local_in.date()).days
+    if nights <= 0:
         raise HTTPException(status_code=422, detail="The stay must include at least one night.")
-    require_clean = local_in.date() <= today_local
+    if nights > MAX_STAY_NIGHTS or (local_in.date() - today_local).days > 730:
+        raise HTTPException(status_code=422, detail="The stay is outside the bookable limits.")
     try:
         room_type_result = await db.execute(text("""
             SELECT max_adults, max_children, max_occupancy
@@ -921,30 +933,7 @@ async def public_room_availability(
                 status_code=422,
                 detail=capacity_error,
             )
-        result = await db.execute(text("""
-            SELECT count(*) FROM public.pns_rooms r
-            WHERE r.room_type_id = :room_type_id
-              AND r.is_active AND r.operational_status = 'active'
-              AND (NOT :require_clean OR r.housekeeping_status IN ('clean', 'inspected'))
-              AND NOT EXISTS (
-                SELECT 1 FROM public.pns_room_reservations rr
-                WHERE rr.room_id = r.id
-                  AND rr.status IN ('held', 'confirmed', 'checked_in')
-                  AND (rr.status <> 'held' OR rr.hold_expires_at > now())
-                  AND rr.reserved_during && tstzrange(:check_in_at, :check_out_at, '[)')
-              )
-              AND NOT EXISTS (
-                SELECT 1 FROM public.pns_room_blocks rb
-                WHERE rb.room_id = r.id AND rb.status = 'active'
-                  AND rb.blocked_during && tstzrange(:check_in_at, :check_out_at, '[)')
-              )
-        """), {
-            "room_type_id": room_type_id,
-            "require_clean": require_clean,
-            "check_in_at": check_in_at,
-            "check_out_at": check_out_at,
-        })
-        available_rooms = int(result.scalar_one())
+        available_rooms = await _count_free_rooms(db, room_type_id, check_in_at, check_out_at)
         return {
             "success": True,
             "requestId": _request_id(request),
@@ -995,7 +984,7 @@ async def create_public_room_reservation(
     key = _resolve_idempotency_key(idempotency_key)
     request_snapshot = payload.model_dump(mode="json")
     now = datetime.now(timezone.utc)
-    hold_expires_at = now + timedelta(minutes=15)
+    hold_expires_at = now + timedelta(minutes=get_settings().hotel_room_hold_minutes)
     try:
         replay = await _idempotent_booking_replay(db, request, key, request_snapshot, "room")
         if replay is not None:
@@ -1016,7 +1005,11 @@ async def create_public_room_reservation(
             ),
         )
         quote = quote_data["quote"]
-        require_clean = bool(quote_data.get("requireClean", False))
+        if payload.expected_total is not None and payload.expected_total != quote["total"]:
+            raise HTTPException(
+                status_code=409,
+                detail="The price changed. Check availability and price again.",
+            )
         customer_result = await db.execute(text("""
             INSERT INTO public.pns_customers (full_name, email, phone)
             VALUES (:full_name, :email, :phone)
@@ -1067,36 +1060,30 @@ async def create_public_room_reservation(
         })
         booking_room_id = booking_room.scalar_one()
 
-        allocated = await db.execute(text("""
-            SELECT r.id
-            FROM public.pns_rooms r
-            WHERE r.room_type_id = :room_type_id
-              AND r.is_active AND r.operational_status = 'active'
-              AND (NOT :require_clean OR r.housekeeping_status IN ('clean', 'inspected'))
-              AND NOT EXISTS (
-                SELECT 1 FROM public.pns_room_reservations rr
-                WHERE rr.room_id = r.id
-                  AND rr.status IN ('held', 'confirmed', 'checked_in')
-                  AND (rr.status <> 'held' OR rr.hold_expires_at > now())
-                  AND rr.reserved_during && tstzrange(:check_in_at, :check_out_at, '[)')
-              )
-              AND NOT EXISTS (
-                SELECT 1 FROM public.pns_room_blocks rb
-                WHERE rb.room_id = r.id AND rb.status = 'active'
-                  AND rb.blocked_during && tstzrange(:check_in_at, :check_out_at, '[)')
-              )
-            ORDER BY r.room_number
-            FOR UPDATE OF r SKIP LOCKED
-            LIMIT :rooms
-        """), {
+        stay = {
             "room_type_id": payload.room_type_id,
-            "require_clean": require_clean,
             "check_in_at": payload.check_in_at,
             "check_out_at": payload.check_out_at,
-            "rooms": payload.rooms,
-        })
+        }
+        allocated = await db.execute(text(f"""
+            SELECT r.id FROM public.pns_rooms r
+            WHERE {_FREE_ROOM_SQL}
+            ORDER BY (r.housekeeping_status IN ('clean', 'inspected')) DESC, r.room_number
+            FOR UPDATE OF r SKIP LOCKED
+            LIMIT :rooms
+        """), {**stay, "rooms": payload.rooms})
         room_ids = [row["id"] for row in allocated.mappings().all()]
-        if len(room_ids) < payload.rooms:
+        # A block may have been committed while we were locking. A new statement sees it.
+        blocked = False
+        if room_ids:
+            blocked = (await db.execute(text("""
+                SELECT EXISTS (
+                  SELECT 1 FROM public.pns_room_blocks
+                  WHERE room_id = ANY(:room_ids) AND status = 'active'
+                    AND blocked_during && tstzrange(:check_in_at, :check_out_at, '[)')
+                )
+            """), {**stay, "room_ids": room_ids})).scalar_one()
+        if blocked or len(room_ids) < payload.rooms:
             await db.rollback()
             raise HTTPException(
                 status_code=409,
@@ -2149,6 +2136,26 @@ async def update_room_reservation_status(
         ):
             await db.rollback()
             raise HTTPException(status_code=409, detail="The room reservation hold has expired.")
+
+        if payload.status == "checked_in":
+            not_ready = await db.execute(text("""
+                SELECT string_agg(DISTINCT r.room_number, ', ')
+                FROM public.pns_room_reservations rr
+                JOIN public.pns_booking_rooms br ON br.id = rr.booking_room_id
+                JOIN public.pns_rooms r ON r.id = rr.room_id
+                WHERE br.booking_id = :booking_id
+                  AND (r.housekeeping_status NOT IN ('clean', 'inspected')
+                       OR r.operational_status <> 'active' OR NOT r.is_active
+                       OR (lower(rr.reserved_during) AT TIME ZONE :tz)::date
+                          > (now() AT TIME ZONE :tz)::date)
+            """), {"booking_id": booking_id, "tz": get_settings().hotel_timezone})
+            rooms_not_ready = not_ready.scalar_one()
+            if rooms_not_ready:
+                await db.rollback()
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Cannot check in yet. Room(s) not ready or arrival is later: {rooms_not_ready}.",
+                )
 
         await db.execute(text("""
             UPDATE public.pns_room_reservations rr

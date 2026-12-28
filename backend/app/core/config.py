@@ -90,6 +90,9 @@ class Settings(BaseSettings):
         ),
     )
     redis_key_prefix: str = Field(default="pns:backend:", validation_alias="REDIS_KEY_PREFIX")
+    hotel_room_hold_minutes: int = Field(
+        default=1440, validation_alias="HOTEL_ROOM_HOLD_MINUTES", ge=5, le=10080
+    )
     redis_default_ttl: int = Field(default=60, validation_alias="REDIS_DEFAULT_TTL", gt=0)
     redis_enabled: bool = Field(default=True, validation_alias="REDIS_ENABLED")
     redis_timeout_seconds: float = Field(

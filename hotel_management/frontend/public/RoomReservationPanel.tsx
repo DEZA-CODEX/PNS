@@ -122,8 +122,16 @@ export function RoomReservationPanel({
     ? roomTypeId
     : defaultRoomId;
   const selectedRoom = rooms.find((room) => room.id === activeRoomTypeId);
-  const ratePlans = selectedRoom?.rate_plans ?? [];
-  const selectedRatePlan = ratePlans[0];
+  const allRatePlans = selectedRoom?.rate_plans ?? [];
+  // validTo is the last night that the plan covers.
+  const lastNight = checkOut ? addDaysToIsoDate(checkOut, -1) : "";
+  const ratePlans = allRatePlans.filter(
+    (plan) =>
+      (!plan.validFrom || !checkIn || plan.validFrom <= checkIn) &&
+      (!plan.validTo || !lastNight || plan.validTo >= lastNight),
+  );
+  const [ratePlanId, setRatePlanId] = useState("");
+  const selectedRatePlan = ratePlans.find((plan) => plan.id === ratePlanId) ?? ratePlans[0];
 
   const stayChanged = () => {
     idempotencyKey.current = null;
@@ -249,6 +257,7 @@ export function RoomReservationPanel({
           children,
           rooms: roomCount,
           meal_plan: selectedRatePlan.mealPlan,
+          expected_total: quote.breakdown.total,
         }),
       });
       const result = await responseBody(response);
@@ -433,6 +442,25 @@ export function RoomReservationPanel({
               </label>
             </div>
 
+            {ratePlans.length > 1 ? (
+              <label className="block text-sm">
+                Rate plan
+                <select
+                  value={selectedRatePlan?.id ?? ""}
+                  onChange={(event) => {
+                    stayChanged();
+                    setRatePlanId(event.target.value);
+                  }}
+                  className={fieldClass}
+                >
+                  {ratePlans.map((plan) => (
+                    <option key={plan.id} value={plan.id}>
+                      {plan.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
             {availabilityResult !== null ? (
               <p
                 className="rounded-lg border border-[#cda95c]/40 px-4 py-3 text-sm text-[#f2d89a]"
@@ -476,7 +504,7 @@ export function RoomReservationPanel({
                     <dd>{money(quote.breakdown.foodCharges, quote.currency)}</dd>
                   </div>
                   <div className="flex justify-between gap-3">
-                    <dt>Tax ({quote.breakdown.taxPercent}%)</dt>
+                    <dt>Tax{quote.breakdown.taxPercent == null ? "" : ` (${quote.breakdown.taxPercent}%)`}</dt>
                     <dd>{money(quote.breakdown.tax, quote.currency)}</dd>
                   </div>
                   <div className="flex justify-between gap-3 border-t border-white/20 pt-2 text-base font-semibold text-white">

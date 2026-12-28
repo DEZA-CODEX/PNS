@@ -45,6 +45,8 @@ class RoomRatePlanPayload(StrictPayload):
     extra_child_price: Decimal = Field(default=Decimal("0"), ge=0, le=1_000_000)
     food_price_per_person: Decimal = Field(default=Decimal("0"), ge=0, le=1_000_000)
     tax_percent: Decimal = Field(default=Decimal("0"), ge=0, le=100)
+    base_adults: int = Field(default=2, ge=1, le=20)
+    tax_mode: Literal["flat", "gst_slab"] = "flat"
     currency: str = Field(default="INR", min_length=3, max_length=3, pattern=r"^[A-Z]{3}$")
     valid_from: date | None = None
     valid_to: date | None = None
@@ -70,6 +72,8 @@ class RoomRatePlanPatch(StrictPayload):
     extra_child_price: Decimal | None = Field(default=None, ge=0, le=1_000_000)
     food_price_per_person: Decimal | None = Field(default=None, ge=0, le=1_000_000)
     tax_percent: Decimal | None = Field(default=None, ge=0, le=100)
+    base_adults: int | None = Field(default=None, ge=1, le=20)
+    tax_mode: Literal["flat", "gst_slab"] | None = None
     currency: str | None = Field(default=None, min_length=3, max_length=3, pattern=r"^[A-Z]{3}$")
     valid_from: date | None = None
     valid_to: date | None = None

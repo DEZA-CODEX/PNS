@@ -38,7 +38,9 @@ def expire_hotel_booking_holds(self: Any) -> dict[str, int]:
                     )
                     OR EXISTS (
                       SELECT 1 FROM public.pns_room_reservations rr
-                      WHERE rr.booking_id = b.id AND rr.status = 'held' AND rr.hold_expires_at <= now()
+                      JOIN public.pns_booking_rooms br ON br.id = rr.booking_room_id
+                      WHERE br.booking_id = b.id AND rr.status = 'held'
+                        AND rr.hold_expires_at <= now()
                     )
                     OR EXISTS (
                       SELECT 1 FROM public.pns_banquet_reservations br
@@ -57,11 +59,13 @@ def expire_hotel_booking_holds(self: Any) -> dict[str, int]:
         if booking_ids:
             room_count = connection.execute(
                 text("""
-                    UPDATE public.pns_room_reservations
+                    UPDATE public.pns_room_reservations rr
                     SET status = 'expired', updated_at = now()
-                    WHERE booking_id = ANY(:ids)
-                      AND status = 'held'
-                      AND hold_expires_at <= now()
+                    FROM public.pns_booking_rooms br
+                    WHERE rr.booking_room_id = br.id
+                      AND br.booking_id = ANY(:ids)
+                      AND rr.status = 'held'
+                      AND rr.hold_expires_at <= now()
                 """),
                 {"ids": booking_ids},
             ).rowcount
@@ -97,7 +101,8 @@ def expire_hotel_booking_holds(self: Any) -> dict[str, int]:
                       )
                       AND NOT EXISTS (
                         SELECT 1 FROM public.pns_room_reservations rr
-                        WHERE rr.booking_id = b.id AND rr.status = 'held'
+                        JOIN public.pns_booking_rooms br ON br.id = rr.booking_room_id
+                        WHERE br.booking_id = b.id AND rr.status = 'held'
                       )
                       AND NOT EXISTS (
                         SELECT 1 FROM public.pns_banquet_reservations br

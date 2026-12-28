@@ -197,6 +197,7 @@ class RoomReservationPayload(StrictPayload):
     children: int = Field(default=0, ge=0, le=40)
     rooms: int = Field(default=1, ge=1, le=20)
     meal_plan: str = Field(default="room_only", min_length=1, max_length=50)
+    expected_total: Decimal | None = Field(default=None, ge=0)
 
     @field_validator("email")
     @classmethod

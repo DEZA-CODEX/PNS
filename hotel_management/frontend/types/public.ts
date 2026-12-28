@@ -7,6 +7,8 @@ export type PublicRoomRatePlan = {
   taxPercent: number | string;
   checkInTime?: string;
   checkOutTime?: string;
+  validFrom?: string | null;
+  validTo?: string | null;
 };
 
 export type PublicRoomType = {
