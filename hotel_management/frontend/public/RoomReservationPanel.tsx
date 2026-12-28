@@ -105,7 +105,10 @@ export function RoomReservationPanel({
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
-  const [availableRooms, setAvailableRooms] = useState<number | null>(null);
+  const [availabilityResult, setAvailabilityResult] = useState<{
+    availableRooms: number;
+    requestedRooms: number;
+  } | null>(null);
   const [quote, setQuote] = useState<Quote | null>(null);
   const [bookingReference, setBookingReference] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -124,7 +127,7 @@ export function RoomReservationPanel({
 
   const stayChanged = () => {
     idempotencyKey.current = null;
-    setAvailableRooms(null);
+    setAvailabilityResult(null);
     setQuote(null);
     setBookingReference(null);
     setError(null);
@@ -176,7 +179,10 @@ export function RoomReservationPanel({
       const availability = await responseBody(
         await apiFetch(`/hotel/public/room-availability?${params}`),
       );
-      setAvailableRooms(availability.availableRooms ?? 0);
+      setAvailabilityResult({
+        availableRooms: availability.availableRooms ?? 0,
+        requestedRooms: roomCount,
+      });
       if (!availability.available) {
         setError("There are not enough rooms for those dates and guests.");
         return;
@@ -247,7 +253,7 @@ export function RoomReservationPanel({
       });
       const result = await responseBody(response);
       setBookingReference(result.bookingReference ?? null);
-      setAvailableRooms(null);
+      setAvailabilityResult(null);
     } catch (reason) {
       setError(
         reason instanceof Error ? reason.message : "The reservation could not be submitted.",
@@ -427,12 +433,23 @@ export function RoomReservationPanel({
               </label>
             </div>
 
-            {availableRooms !== null ? (
+            {availabilityResult !== null ? (
               <p
                 className="rounded-lg border border-[#cda95c]/40 px-4 py-3 text-sm text-[#f2d89a]"
                 role="status"
               >
-                {availableRooms} room(s) available for these dates.
+                {availabilityResult.availableRooms >= availabilityResult.requestedRooms ? (
+                  <>
+                    {availabilityResult.requestedRooms} requested room
+                    {availabilityResult.requestedRooms === 1 ? " is" : "s are"} available for
+                    these dates.
+                    {availabilityResult.availableRooms > availabilityResult.requestedRooms
+                      ? ` ${availabilityResult.availableRooms} rooms are open in total.`
+                      : ""}
+                  </>
+                ) : (
+                  `Only ${availabilityResult.availableRooms} ${availabilityResult.availableRooms === 1 ? "room is" : "rooms are"} available; you requested ${availabilityResult.requestedRooms}.`
+                )}
               </p>
             ) : null}
             {quote ? (

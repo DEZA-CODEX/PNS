@@ -730,6 +730,39 @@ async def public_banquets(db: Database, request: Request) -> dict[str, Any]:
         raise _migration_required(error) from error
 
 
+def _minimum_rooms_for_guests(
+    room_type: dict[str, Any], adults: int, children: int
+) -> int | None:
+    max_adults = int(room_type["max_adults"])
+    max_children = int(room_type["max_children"])
+    max_occupancy = int(room_type["max_occupancy"])
+    if adults > 0 and max_adults <= 0:
+        return None
+
+    requirements = [1]
+    if adults > 0:
+        requirements.append((adults + max_adults - 1) // max_adults)
+    if children > 0 and max_children > 0:
+        requirements.append((children + max_children - 1) // max_children)
+    total_guests = adults + children
+    requirements.append((total_guests + max_occupancy - 1) // max_occupancy)
+    return max(requirements)
+
+
+def _room_capacity_error(
+    room_type: dict[str, Any], adults: int, children: int, requested_rooms: int
+) -> str | None:
+    required_rooms = _minimum_rooms_for_guests(room_type, adults, children)
+    if required_rooms is None:
+        return "This room type is not configured to accommodate adult guests. Choose another room type."
+    if required_rooms <= requested_rooms:
+        return None
+    return (
+        f"These guests need at least {required_rooms} rooms of this room type. "
+        f"Increase Rooms from {requested_rooms} to {required_rooms} or more, then check again."
+    )
+
+
 async def _room_quote_data(db: AsyncSession, payload: RoomQuotePayload) -> dict[str, Any]:
     room_type_result = await db.execute(text("""
         SELECT id, max_adults, max_children, max_occupancy
@@ -739,17 +772,13 @@ async def _room_quote_data(db: AsyncSession, payload: RoomQuotePayload) -> dict[
     room_type = room_type_result.mappings().first()
     if room_type is None:
         raise HTTPException(status_code=404, detail="Room type not found.")
-    if (
-        payload.adults > room_type["max_adults"] * payload.rooms
-        or payload.children > room_type["max_children"] * payload.rooms
-        or payload.adults + payload.children > room_type["max_occupancy"] * payload.rooms
-    ):
+    capacity_error = _room_capacity_error(
+        dict(room_type), payload.adults, payload.children, payload.rooms
+    )
+    if capacity_error:
         raise HTTPException(
             status_code=422,
-            detail=(
-                "Guest count exceeds the capacity of the selected room count. "
-                "Increase Rooms to add another room of the same room type, then check again."
-            ),
+            detail=capacity_error,
         )
 
     tz_name = get_settings().hotel_timezone
@@ -886,17 +915,11 @@ async def public_room_availability(
         room_type = room_type_result.mappings().first()
         if room_type is None:
             raise HTTPException(status_code=404, detail="Room type not found.")
-        if (
-            adults > room_type["max_adults"] * rooms
-            or children > room_type["max_children"] * rooms
-            or adults + children > room_type["max_occupancy"] * rooms
-        ):
+        capacity_error = _room_capacity_error(dict(room_type), adults, children, rooms)
+        if capacity_error:
             raise HTTPException(
                 status_code=422,
-                detail=(
-                    "Guest count exceeds the capacity of the selected room count. "
-                    "Increase Rooms to add another room of the same room type, then check again."
-                ),
+                detail=capacity_error,
             )
         result = await db.execute(text("""
             SELECT count(*) FROM public.pns_rooms r
