@@ -395,7 +395,7 @@ def _rate_plan_projection(*, banquet: bool) -> str:
     return """
         id, room_type_id, name, meal_plan, pricing_unit, booking_mode, base_price,
         extra_adult_price, extra_child_price, food_price_per_person, tax_percent, currency,
-        check_in_time, check_out_time, base_adults, tax_mode,
+        check_in_time, check_out_time, base_adults, tax_mode, booking_policy,
         lower(valid_dates) AS valid_from, (upper(valid_dates) - 1) AS valid_to,
         is_active, created_at, updated_at
     """

@@ -102,6 +102,9 @@ _NO_STORE_PREFIXES = (
     "/api/v1/admin",
     "/api/v1/userpage",
     "/api/v1/hotel/admin",
+    "/api/v1/hotel/public/customers",
+    "/api/v1/hotel/public/bookings",
+    "/api/v1/hotel/public/room-reservations",
     "/api/v1/diagnostics",
     "/convert",
 )

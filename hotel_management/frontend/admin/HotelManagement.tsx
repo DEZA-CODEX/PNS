@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiFetch } from "@/lib/api-client";
 import { HotelOperationsPanel } from "./HotelOperationsPanel";
+import { CustomerManagementPanel } from "./CustomerManagementPanel";
 
 type RoomType = {
   id: string;
@@ -52,7 +53,7 @@ type BanquetHall = {
   is_public: boolean;
 };
 
-type Tab = "overview" | "rooms" | "inventory" | "banquets" | "operations";
+type Tab = "overview" | "rooms" | "inventory" | "banquets" | "operations" | "customers";
 type RecordForm = Record<string, string | number | boolean>;
 type Paginated<T> = { items: T[]; total: number };
 
@@ -319,6 +320,8 @@ export function HotelManagement({
   const canBanquetEdit = permissions.includes("banquet.update");
   const canBanquetArchive = permissions.includes("banquet.archive");
   const canManageBanquetImages = permissions.includes("banquet.images.manage");
+  const canCustomerRead = permissions.includes("customers.read");
+  const canCustomerManage = permissions.includes("customers.manage");
   const hasAnyHotelPermission = permissions.some(
     (permission) => permission.startsWith("rooms.") || permission.startsWith("banquet."),
   );
@@ -331,8 +334,16 @@ export function HotelManagement({
         ["inventory", "Physical Rooms", canRoomRead || canInventoryManage],
         ["banquets", "Banquet Management", canBanquetRead],
         ["operations", "Hotel Operations", hasAnyHotelPermission],
+        ["customers", "Customer Management", canCustomerRead || canCustomerManage],
       ] as const,
-    [canBanquetRead, canInventoryManage, canRoomRead, hasAnyHotelPermission],
+    [
+      canBanquetRead,
+      canCustomerManage,
+      canCustomerRead,
+      canInventoryManage,
+      canRoomRead,
+      hasAnyHotelPermission,
+    ],
   );
   const visibleTabs = useMemo(() => {
     const permittedTabs = tabs.filter(([, , visible]) => visible);
@@ -342,11 +353,12 @@ export function HotelManagement({
   }, [initialTab, tabOnly, tabs]);
 
   const [tab, setTab] = useState<Tab>(() => initialTab ?? visibleTabs[0]?.[0] ?? "overview");
-  const activeTab: Tab = tabOnly && initialTab
-    ? initialTab
-    : visibleTabs.some(([value]) => value === tab)
-      ? tab
-      : (visibleTabs[0]?.[0] ?? "overview");
+  const activeTab: Tab =
+    tabOnly && initialTab
+      ? initialTab
+      : visibleTabs.some(([value]) => value === tab)
+        ? tab
+        : (visibleTabs[0]?.[0] ?? "overview");
   const loadControllerRef = useRef<AbortController | null>(null);
   const [overview, setOverview] = useState<Record<string, number> | null>(null);
   const [rooms, setRooms] = useState<RoomType[]>([]);
@@ -375,7 +387,7 @@ export function HotelManagement({
     loadControllerRef.current?.abort();
     const controller = new AbortController();
     loadControllerRef.current = controller;
-    if (activeTab === "operations") {
+    if (activeTab === "operations" || activeTab === "customers") {
       setLoading(false);
       return;
     }
@@ -473,7 +485,16 @@ export function HotelManagement({
     } finally {
       if (!controller.signal.aborted) setLoading(false);
     }
-  }, [activeTab, canBanquetRead, canInventoryManage, canRoomRead, inventoryTypeFilter, offset, pageSize, search]);
+  }, [
+    activeTab,
+    canBanquetRead,
+    canInventoryManage,
+    canRoomRead,
+    inventoryTypeFilter,
+    offset,
+    pageSize,
+    search,
+  ]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => void load(), 250);
@@ -603,10 +624,10 @@ export function HotelManagement({
         is_active: room.is_active,
       });
     }
-      setInitialRoomImageUrl("");
-      setInitialRoomImageFile(null);
-      setInitialHallImageUrl("");
-      setInitialHallImageFile(null);
+    setInitialRoomImageUrl("");
+    setInitialRoomImageFile(null);
+    setInitialHallImageUrl("");
+    setInitialHallImageFile(null);
   }
 
   async function saveRecord(event: React.FormEvent<HTMLFormElement>) {
@@ -658,7 +679,8 @@ export function HotelManagement({
         const result = (await response.json()) as { item?: { id?: string } };
         const roomTypeId = result.item?.id;
         if (!roomTypeId) {
-          initialImageError = "The room type was created, but its ID was not returned for the image.";
+          initialImageError =
+            "The room type was created, but its ID was not returned for the image.";
         } else {
           let imageResponse: Response | null = null;
           try {
@@ -709,7 +731,8 @@ export function HotelManagement({
         const result = (await response.json()) as { item?: { id?: string } };
         const hallId = result.item?.id;
         if (!hallId) {
-          initialHallImageError = "The banquet hall was created, but its ID was not returned for the image.";
+          initialHallImageError =
+            "The banquet hall was created, but its ID was not returned for the image.";
         } else {
           let imageResponse: Response | null = null;
           try {
@@ -766,8 +789,8 @@ export function HotelManagement({
         initialHallImageError
           ? `Banquet hall created, but its image could not be saved: ${initialHallImageError} Add it in Banquet Management → Banquet images.`
           : initialImageError
-          ? `Room type created, but its image could not be saved: ${initialImageError} Add it in Room Image Management.`
-          : `${kind === "room" ? "Room type" : kind === "hall" ? "Banquet hall" : "Physical room"} ${id ? "updated" : "created"}.`,
+            ? `Room type created, but its image could not be saved: ${initialImageError} Add it in Room Image Management.`
+            : `${kind === "room" ? "Room type" : kind === "hall" ? "Banquet hall" : "Physical room"} ${id ? "updated" : "created"}.`,
       );
       await load();
     } catch (reason) {
@@ -936,490 +959,496 @@ export function HotelManagement({
       ) : null}
 
       <div id="hotel-tabpanel" role="tabpanel" aria-labelledby={`hotel-tab-${activeTab}`}>
-      {activeTab === "operations" ? (
-        <HotelOperationsPanel permissions={permissions} />
-      ) : activeTab === "overview" ? (
-        loading ? (
-          <div className="rounded-xl border p-8 text-sm" role="status">
-            Loading hotel management data...
-          </div>
-        ) : overview ? (
-          <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-            {Object.entries(overview).map(([label, value]) => (
-              <article
-                key={label}
-                className="rounded-xl border border-[var(--color-border-warm)] bg-white/40 p-5"
-              >
-                <p className="text-xs uppercase tracking-[0.12em] text-[var(--color-text-primary)]/60">
-                  {label.replaceAll("_", " ")}
-                </p>
-                <strong className="mt-3 block text-3xl">{value}</strong>
-              </article>
-            ))}
-          </section>
-        ) : (
-          <div className="rounded-xl border border-[var(--color-border-warm)] p-8 text-sm">
-            Hotel overview is not available for your role.
-          </div>
-        )
-      ) : (
-        <>
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <label className="sr-only" htmlFor="hotel-search">
-              Search records
-            </label>
-            <input
-              id="hotel-search"
-              type="search"
-              value={search}
-              onChange={(event) => {
-                setSearch(event.target.value);
-                setOffset(0);
-              }}
-              placeholder={`Search ${
-                activeTab === "rooms"
-                  ? "room types"
-                  : activeTab === "inventory"
-                    ? "physical rooms"
-                    : "banquet halls"
-              }...`}
-              className="w-full rounded-lg border border-[var(--color-border-warm)] bg-white px-4 py-2 text-sm sm:max-w-sm"
-            />
-            {activeTab === "inventory" ? (
-              <label className="sr-only" htmlFor="room-type-filter">
-                Filter physical rooms by room type
-              </label>
-            ) : null}
-            {activeTab === "inventory" ? (
-              <select
-                id="room-type-filter"
-                value={inventoryTypeFilter}
-                onChange={(event) => {
-                  setInventoryTypeFilter(event.target.value);
-                  setOffset(0);
-                }}
-                className="rounded-lg border border-[var(--color-border-warm)] bg-white px-3 py-2 text-sm"
-              >
-                <option value="">All room types</option>
-                {inventoryRoomTypes.map((roomType) => (
-                  <option key={roomType.id} value={roomType.id}>
-                    {roomType.name}
-                  </option>
-                ))}
-              </select>
-            ) : null}
-            {(
-              activeTab === "rooms"
-                ? canRoomCreate
-                : activeTab === "inventory"
-                  ? canInventoryManage
-                  : canBanquetCreate
-            ) ? (
-              <button
-                type="button"
-                disabled={activeTab === "inventory" && inventoryRoomTypes.length === 0}
-                onClick={() =>
-                  beginCreate(
-                    activeTab === "rooms"
-                      ? "room"
-                      : activeTab === "inventory"
-                        ? "inventory"
-                        : "hall",
-                  )
-                }
-                className="rounded-lg bg-[#051838] px-4 py-2 text-sm text-white disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {activeTab === "inventory" && inventoryRoomTypes.length === 0
-                  ? "Create a room type first"
-                  : `Add ${
-                      activeTab === "rooms"
-                        ? "room type"
-                        : activeTab === "inventory"
-                          ? "physical room"
-                          : "banquet hall"
-                    }`}
-              </button>
-            ) : null}
-          </div>
-
-          {editor ? (
-            <form
-              onSubmit={saveRecord}
-              className="space-y-5 rounded-xl border border-[var(--color-border-warm)] bg-white/50 p-5"
-            >
-              <div className="flex items-start justify-between gap-4">
-                <div>
-                  <h2 className="text-xl font-semibold">
-                    {editor.id ? "Edit" : "Add"}{" "}
-                    {editor.kind === "room"
-                      ? "room type"
-                      : editor.kind === "hall"
-                        ? "banquet hall"
-                        : "physical room"}
-                  </h2>
-                  <p className="mt-1 text-xs text-[var(--color-text-primary)]/60">
-                    Fields marked * are required. Changes are saved to the Hotel database.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setEditor(null)}
-                  className="rounded-md border px-3 py-1 text-sm"
-                >
-                  Cancel
-                </button>
-              </div>
-              <FormFields
-                values={form}
-                setValues={setForm}
-                hall={editor.kind === "hall"}
-                inventory={editor.kind === "inventory"}
-                roomTypes={inventoryRoomTypes}
-              />
-              {editor.kind === "room" && !editor.id && canManageRoomImages ? (
-                <fieldset className="grid gap-3 rounded-lg border border-[var(--color-border-warm)] p-4 sm:grid-cols-2">
-                  <legend className="px-1 text-sm font-medium">Room type image (optional)</legend>
-                  <label className="grid gap-1 text-sm">
-                    Image URL
-                    <input
-                      type="url"
-                      value={initialRoomImageUrl}
-                      onChange={(event) => {
-                        setInitialRoomImageUrl(event.target.value);
-                        if (event.target.value) setInitialRoomImageFile(null);
-                      }}
-                      placeholder="https://example.com/room.webp"
-                      className="rounded-lg border border-[var(--color-border-warm)] bg-white px-3 py-2"
-                    />
-                  </label>
-                  <label className="grid gap-1 text-sm">
-                    Or upload an image
-                    <input
-                      type="file"
-                      accept="image/jpeg,image/png,image/webp,image/avif"
-                      onChange={(event) => {
-                        setInitialRoomImageFile(event.currentTarget.files?.[0] ?? null);
-                        if (event.currentTarget.files?.[0]) setInitialRoomImageUrl("");
-                      }}
-                      className="rounded-lg border border-[var(--color-border-warm)] bg-white px-3 py-2"
-                    />
-                  </label>
-                  <p className="text-xs text-[var(--color-text-primary)]/60 sm:col-span-2">
-                    The image is linked to this room type and can be managed later in Room Image Management.
-                  </p>
-                </fieldset>
-              ) : null}
-              {editor.kind === "hall" && !editor.id && canManageBanquetImages ? (
-                <fieldset className="grid gap-3 rounded-lg border border-[var(--color-border-warm)] p-4 sm:grid-cols-2">
-                  <legend className="px-1 text-sm font-medium">Banquet hall image (optional)</legend>
-                  <label className="grid gap-1 text-sm">
-                    Image URL
-                    <input
-                      type="url"
-                      value={initialHallImageUrl}
-                      onChange={(event) => {
-                        setInitialHallImageUrl(event.target.value);
-                        if (event.target.value) setInitialHallImageFile(null);
-                      }}
-                      placeholder="https://example.com/banquet-hall.webp"
-                      className="rounded-lg border border-[var(--color-border-warm)] bg-white px-3 py-2"
-                    />
-                  </label>
-                  <label className="grid gap-1 text-sm">
-                    Or upload an image
-                    <input
-                      type="file"
-                      accept="image/jpeg,image/png,image/webp,image/avif"
-                      onChange={(event) => {
-                        setInitialHallImageFile(event.currentTarget.files?.[0] ?? null);
-                        if (event.currentTarget.files?.[0]) setInitialHallImageUrl("");
-                      }}
-                      className="rounded-lg border border-[var(--color-border-warm)] bg-white px-3 py-2"
-                    />
-                  </label>
-                  <p className="text-xs text-[var(--color-text-primary)]/60 sm:col-span-2">
-                    The image is linked to this hall and can be managed later in Banquet Management → Banquet images.
-                  </p>
-                </fieldset>
-              ) : null}
-              <button
-                type="submit"
-                disabled={saving}
-                className="rounded-lg bg-[#051838] px-5 py-2.5 text-sm text-white disabled:opacity-50"
-              >
-                {saving ? "Saving..." : editor.id ? "Save changes" : "Create"}
-              </button>
-            </form>
-          ) : null}
-
-          {loading ? (
+        {activeTab === "customers" ? (
+          <CustomerManagementPanel canManage={canCustomerManage} />
+        ) : activeTab === "operations" ? (
+          <HotelOperationsPanel permissions={permissions} />
+        ) : activeTab === "overview" ? (
+          loading ? (
             <div className="rounded-xl border p-8 text-sm" role="status">
-              Loading records...
+              Loading hotel management data...
             </div>
-          ) : activeTab === "rooms" ? (
-            <section className="overflow-hidden rounded-xl border border-[var(--color-border-warm)]">
-              <div className="overflow-x-auto">
-                <table className="w-full min-w-[900px] text-left text-sm">
-                  <thead className="bg-[#051838]/5">
-                    <tr>
-                      {[
-                        "Room type",
-                        "Occupancy",
-                        "Bed / size",
-                        "Physical / available now",
-                        "Status",
-                        "Public",
-                        "Actions",
-                      ].map((header) => (
-                        <th key={header} className="px-4 py-3">
-                          {header}
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {rooms.length === 0 ? (
-                      <tr>
-                        <td
-                          colSpan={7}
-                          className="px-4 py-8 text-center text-[var(--color-text-primary)]/60"
-                        >
-                          No room types found. Add your first room type to get started.
-                        </td>
-                      </tr>
-                    ) : (
-                      rooms.map((room) => (
-                        <tr key={room.id} className="border-t border-[var(--color-border-warm)]">
-                          <td className="px-4 py-3">
-                            <strong>{room.name}</strong>
-                            <div className="text-xs opacity-60">{room.slug}</div>
-                          </td>
-                          <td className="px-4 py-3">
-                            {room.max_adults} adults / {room.max_children} children /{" "}
-                            {room.max_occupancy} max
-                          </td>
-                          <td className="px-4 py-3">
-                            {room.bed_configuration || "—"}
-                            {room.room_size_sqm ? ` · ${room.room_size_sqm} sqm` : ""}
-                          </td>
-                          <td className="px-4 py-3">
-                            {room.inventory_rooms} physical · {room.available_now} available now
-                          </td>
-                          <td className="px-4 py-3">{room.is_active ? "Active" : "Archived"}</td>
-                          <td className="px-4 py-3">{room.is_public ? "Yes" : "No"}</td>
-                          <td className="px-4 py-3">
-                            <div className="flex gap-2">
-                              {canRoomEdit ? (
-                                <button
-                                  type="button"
-                                  onClick={() => beginEdit("room", room)}
-                                  className="rounded border px-2 py-1 text-xs"
-                                >
-                                  Edit
-                                </button>
-                              ) : null}
-                              {canRoomArchive && room.is_active ? (
-                                <button
-                                  type="button"
-                                  onClick={() => void archiveRecord("room", room)}
-                                  className="rounded border border-red-200 px-2 py-1 text-xs text-red-700"
-                                >
-                                  Archive
-                                </button>
-                              ) : null}
-                              {canRoomArchive ? (
-                                <button
-                                  type="button"
-                                  onClick={() => void deleteRoomType(room)}
-                                  className="rounded border border-red-200 px-2 py-1 text-xs text-red-700"
-                                >
-                                  Delete
-                                </button>
-                              ) : null}
-                              {!canRoomEdit && !canRoomArchive ? (
-                                <span className="text-xs opacity-60">Read only</span>
-                              ) : null}
-                            </div>
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-              {renderPagination()}
-            </section>
-          ) : activeTab === "inventory" ? (
-            <section className="overflow-hidden rounded-xl border border-[var(--color-border-warm)]">
-              <div className="overflow-x-auto">
-                <table className="w-full min-w-[1000px] text-left text-sm">
-                  <thead className="bg-[#051838]/5">
-                    <tr>
-                      {[
-                        "Room number",
-                        "Room type",
-                        "Floor",
-                        "Operational",
-                        "Housekeeping",
-                        "Available now",
-                        "Actions",
-                      ].map((header) => (
-                        <th key={header} className="px-4 py-3">
-                          {header}
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {physicalRooms.length === 0 ? (
-                      <tr>
-                        <td
-                          colSpan={7}
-                          className="px-4 py-8 text-center text-[var(--color-text-primary)]/60"
-                        >
-                          No physical rooms found. Add each room number to build the room-type
-                          inventory.
-                        </td>
-                      </tr>
-                    ) : (
-                      physicalRooms.map((room) => (
-                        <tr key={room.id} className="border-t border-[var(--color-border-warm)]">
-                          <td className="px-4 py-3 font-semibold">{room.room_number}</td>
-                          <td className="px-4 py-3">{room.room_type_name}</td>
-                          <td className="px-4 py-3">{room.floor || "—"}</td>
-                          <td className="px-4 py-3">
-                            {room.is_active
-                              ? room.operational_status.replaceAll("_", " ")
-                              : "inactive"}
-                          </td>
-                          <td className="px-4 py-3">
-                            {room.housekeeping_status.replaceAll("_", " ")}
-                          </td>
-                          <td className="px-4 py-3">{room.available_now ? "Yes" : "No"}</td>
-                          <td className="px-4 py-3">
-                            {canInventoryManage && room.operational_status !== "retired" ? (
-                              <div className="flex gap-2">
-                                <button
-                                  type="button"
-                                  onClick={() => beginEdit("inventory", room)}
-                                  className="rounded border px-2 py-1 text-xs"
-                                >
-                                  Edit
-                                </button>
-                                {room.is_active ? (
-                                  <button
-                                    type="button"
-                                    onClick={() => void archivePhysicalRoom(room)}
-                                    className="rounded border border-red-200 px-2 py-1 text-xs text-red-700"
-                                  >
-                                    Retire
-                                  </button>
-                                ) : null}
-                              </div>
-                            ) : (
-                              <span className="text-xs opacity-60">Read only</span>
-                            )}
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-              {renderPagination()}
+          ) : overview ? (
+            <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+              {Object.entries(overview).map(([label, value]) => (
+                <article
+                  key={label}
+                  className="rounded-xl border border-[var(--color-border-warm)] bg-white/40 p-5"
+                >
+                  <p className="text-xs uppercase tracking-[0.12em] text-[var(--color-text-primary)]/60">
+                    {label.replaceAll("_", " ")}
+                  </p>
+                  <strong className="mt-3 block text-3xl">{value}</strong>
+                </article>
+              ))}
             </section>
           ) : (
-            <section className="overflow-hidden rounded-xl border border-[var(--color-border-warm)]">
-              <div className="overflow-x-auto">
-                <table className="w-full min-w-[1000px] text-left text-sm">
-                  <thead className="bg-[#051838]/5">
-                    <tr>
-                      {[
-                        "Hall",
-                        "Capacity",
-                        "Guest range",
-                        "Location",
-                        "Status",
-                        "Public",
-                        "Actions",
-                      ].map((header) => (
-                        <th key={header} className="px-4 py-3">
-                          {header}
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {halls.length === 0 ? (
+            <div className="rounded-xl border border-[var(--color-border-warm)] p-8 text-sm">
+              Hotel overview is not available for your role.
+            </div>
+          )
+        ) : (
+          <>
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <label className="sr-only" htmlFor="hotel-search">
+                Search records
+              </label>
+              <input
+                id="hotel-search"
+                type="search"
+                value={search}
+                onChange={(event) => {
+                  setSearch(event.target.value);
+                  setOffset(0);
+                }}
+                placeholder={`Search ${
+                  activeTab === "rooms"
+                    ? "room types"
+                    : activeTab === "inventory"
+                      ? "physical rooms"
+                      : "banquet halls"
+                }...`}
+                className="w-full rounded-lg border border-[var(--color-border-warm)] bg-white px-4 py-2 text-sm sm:max-w-sm"
+              />
+              {activeTab === "inventory" ? (
+                <label className="sr-only" htmlFor="room-type-filter">
+                  Filter physical rooms by room type
+                </label>
+              ) : null}
+              {activeTab === "inventory" ? (
+                <select
+                  id="room-type-filter"
+                  value={inventoryTypeFilter}
+                  onChange={(event) => {
+                    setInventoryTypeFilter(event.target.value);
+                    setOffset(0);
+                  }}
+                  className="rounded-lg border border-[var(--color-border-warm)] bg-white px-3 py-2 text-sm"
+                >
+                  <option value="">All room types</option>
+                  {inventoryRoomTypes.map((roomType) => (
+                    <option key={roomType.id} value={roomType.id}>
+                      {roomType.name}
+                    </option>
+                  ))}
+                </select>
+              ) : null}
+              {(
+                activeTab === "rooms"
+                  ? canRoomCreate
+                  : activeTab === "inventory"
+                    ? canInventoryManage
+                    : canBanquetCreate
+              ) ? (
+                <button
+                  type="button"
+                  disabled={activeTab === "inventory" && inventoryRoomTypes.length === 0}
+                  onClick={() =>
+                    beginCreate(
+                      activeTab === "rooms"
+                        ? "room"
+                        : activeTab === "inventory"
+                          ? "inventory"
+                          : "hall",
+                    )
+                  }
+                  className="rounded-lg bg-[#051838] px-4 py-2 text-sm text-white disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {activeTab === "inventory" && inventoryRoomTypes.length === 0
+                    ? "Create a room type first"
+                    : `Add ${
+                        activeTab === "rooms"
+                          ? "room type"
+                          : activeTab === "inventory"
+                            ? "physical room"
+                            : "banquet hall"
+                      }`}
+                </button>
+              ) : null}
+            </div>
+
+            {editor ? (
+              <form
+                onSubmit={saveRecord}
+                className="space-y-5 rounded-xl border border-[var(--color-border-warm)] bg-white/50 p-5"
+              >
+                <div className="flex items-start justify-between gap-4">
+                  <div>
+                    <h2 className="text-xl font-semibold">
+                      {editor.id ? "Edit" : "Add"}{" "}
+                      {editor.kind === "room"
+                        ? "room type"
+                        : editor.kind === "hall"
+                          ? "banquet hall"
+                          : "physical room"}
+                    </h2>
+                    <p className="mt-1 text-xs text-[var(--color-text-primary)]/60">
+                      Fields marked * are required. Changes are saved to the Hotel database.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setEditor(null)}
+                    className="rounded-md border px-3 py-1 text-sm"
+                  >
+                    Cancel
+                  </button>
+                </div>
+                <FormFields
+                  values={form}
+                  setValues={setForm}
+                  hall={editor.kind === "hall"}
+                  inventory={editor.kind === "inventory"}
+                  roomTypes={inventoryRoomTypes}
+                />
+                {editor.kind === "room" && !editor.id && canManageRoomImages ? (
+                  <fieldset className="grid gap-3 rounded-lg border border-[var(--color-border-warm)] p-4 sm:grid-cols-2">
+                    <legend className="px-1 text-sm font-medium">Room type image (optional)</legend>
+                    <label className="grid gap-1 text-sm">
+                      Image URL
+                      <input
+                        type="url"
+                        value={initialRoomImageUrl}
+                        onChange={(event) => {
+                          setInitialRoomImageUrl(event.target.value);
+                          if (event.target.value) setInitialRoomImageFile(null);
+                        }}
+                        placeholder="https://example.com/room.webp"
+                        className="rounded-lg border border-[var(--color-border-warm)] bg-white px-3 py-2"
+                      />
+                    </label>
+                    <label className="grid gap-1 text-sm">
+                      Or upload an image
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp,image/avif"
+                        onChange={(event) => {
+                          setInitialRoomImageFile(event.currentTarget.files?.[0] ?? null);
+                          if (event.currentTarget.files?.[0]) setInitialRoomImageUrl("");
+                        }}
+                        className="rounded-lg border border-[var(--color-border-warm)] bg-white px-3 py-2"
+                      />
+                    </label>
+                    <p className="text-xs text-[var(--color-text-primary)]/60 sm:col-span-2">
+                      The image is linked to this room type and can be managed later in Room Image
+                      Management.
+                    </p>
+                  </fieldset>
+                ) : null}
+                {editor.kind === "hall" && !editor.id && canManageBanquetImages ? (
+                  <fieldset className="grid gap-3 rounded-lg border border-[var(--color-border-warm)] p-4 sm:grid-cols-2">
+                    <legend className="px-1 text-sm font-medium">
+                      Banquet hall image (optional)
+                    </legend>
+                    <label className="grid gap-1 text-sm">
+                      Image URL
+                      <input
+                        type="url"
+                        value={initialHallImageUrl}
+                        onChange={(event) => {
+                          setInitialHallImageUrl(event.target.value);
+                          if (event.target.value) setInitialHallImageFile(null);
+                        }}
+                        placeholder="https://example.com/banquet-hall.webp"
+                        className="rounded-lg border border-[var(--color-border-warm)] bg-white px-3 py-2"
+                      />
+                    </label>
+                    <label className="grid gap-1 text-sm">
+                      Or upload an image
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp,image/avif"
+                        onChange={(event) => {
+                          setInitialHallImageFile(event.currentTarget.files?.[0] ?? null);
+                          if (event.currentTarget.files?.[0]) setInitialHallImageUrl("");
+                        }}
+                        className="rounded-lg border border-[var(--color-border-warm)] bg-white px-3 py-2"
+                      />
+                    </label>
+                    <p className="text-xs text-[var(--color-text-primary)]/60 sm:col-span-2">
+                      The image is linked to this hall and can be managed later in Banquet
+                      Management → Banquet images.
+                    </p>
+                  </fieldset>
+                ) : null}
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="rounded-lg bg-[#051838] px-5 py-2.5 text-sm text-white disabled:opacity-50"
+                >
+                  {saving ? "Saving..." : editor.id ? "Save changes" : "Create"}
+                </button>
+              </form>
+            ) : null}
+
+            {loading ? (
+              <div className="rounded-xl border p-8 text-sm" role="status">
+                Loading records...
+              </div>
+            ) : activeTab === "rooms" ? (
+              <section className="overflow-hidden rounded-xl border border-[var(--color-border-warm)]">
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[900px] text-left text-sm">
+                    <thead className="bg-[#051838]/5">
                       <tr>
-                        <td
-                          colSpan={7}
-                          className="px-4 py-8 text-center text-[var(--color-text-primary)]/60"
-                        >
-                          No banquet halls found. Add your first hall to get started.
-                        </td>
+                        {[
+                          "Room type",
+                          "Occupancy",
+                          "Bed / size",
+                          "Physical / available now",
+                          "Status",
+                          "Public",
+                          "Actions",
+                        ].map((header) => (
+                          <th key={header} className="px-4 py-3">
+                            {header}
+                          </th>
+                        ))}
                       </tr>
-                    ) : (
-                      halls.map((hall) => (
-                        <tr key={hall.id} className="border-t border-[var(--color-border-warm)]">
-                          <td className="px-4 py-3">
-                            <strong>{hall.name}</strong>
-                            <div className="text-xs opacity-60">{hall.slug}</div>
-                          </td>
-                          <td className="px-4 py-3">{hall.seating_capacity}</td>
-                          <td className="px-4 py-3">
-                            {hall.min_guests}-{hall.max_guests}
-                          </td>
-                          <td className="px-4 py-3">
-                            {[hall.floor, hall.dimensions].filter(Boolean).join(" · ") || "—"}
-                          </td>
-                          <td className="px-4 py-3">{hall.is_active ? "Active" : "Archived"}</td>
-                          <td className="px-4 py-3">{hall.is_public ? "Yes" : "No"}</td>
-                          <td className="px-4 py-3">
-                            <div className="flex gap-2">
-                              {canBanquetEdit ? (
-                                <button
-                                  type="button"
-                                  onClick={() => beginEdit("hall", hall)}
-                                  className="rounded border px-2 py-1 text-xs"
-                                >
-                                  Edit
-                                </button>
-                              ) : null}
-                              {canBanquetArchive && hall.is_active ? (
-                                <button
-                                  type="button"
-                                  onClick={() => void archiveRecord("hall", hall)}
-                                  className="rounded border border-red-200 px-2 py-1 text-xs text-red-700"
-                                >
-                                  Archive
-                                </button>
-                              ) : null}
-                              {canBanquetArchive ? (
-                                <button
-                                  type="button"
-                                  onClick={() => void deleteBanquetHall(hall)}
-                                  className="rounded border border-red-200 px-2 py-1 text-xs text-red-700"
-                                >
-                                  Delete
-                                </button>
-                              ) : null}
-                              {!canBanquetEdit && !canBanquetArchive ? (
-                                <span className="text-xs opacity-60">Read only</span>
-                              ) : null}
-                            </div>
+                    </thead>
+                    <tbody>
+                      {rooms.length === 0 ? (
+                        <tr>
+                          <td
+                            colSpan={7}
+                            className="px-4 py-8 text-center text-[var(--color-text-primary)]/60"
+                          >
+                            No room types found. Add your first room type to get started.
                           </td>
                         </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-              {renderPagination()}
-            </section>
-          )}
-        </>
-      )}
+                      ) : (
+                        rooms.map((room) => (
+                          <tr key={room.id} className="border-t border-[var(--color-border-warm)]">
+                            <td className="px-4 py-3">
+                              <strong>{room.name}</strong>
+                              <div className="text-xs opacity-60">{room.slug}</div>
+                            </td>
+                            <td className="px-4 py-3">
+                              {room.max_adults} adults / {room.max_children} children /{" "}
+                              {room.max_occupancy} max
+                            </td>
+                            <td className="px-4 py-3">
+                              {room.bed_configuration || "—"}
+                              {room.room_size_sqm ? ` · ${room.room_size_sqm} sqm` : ""}
+                            </td>
+                            <td className="px-4 py-3">
+                              {room.inventory_rooms} physical · {room.available_now} available now
+                            </td>
+                            <td className="px-4 py-3">{room.is_active ? "Active" : "Archived"}</td>
+                            <td className="px-4 py-3">{room.is_public ? "Yes" : "No"}</td>
+                            <td className="px-4 py-3">
+                              <div className="flex gap-2">
+                                {canRoomEdit ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => beginEdit("room", room)}
+                                    className="rounded border px-2 py-1 text-xs"
+                                  >
+                                    Edit
+                                  </button>
+                                ) : null}
+                                {canRoomArchive && room.is_active ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => void archiveRecord("room", room)}
+                                    className="rounded border border-red-200 px-2 py-1 text-xs text-red-700"
+                                  >
+                                    Archive
+                                  </button>
+                                ) : null}
+                                {canRoomArchive ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => void deleteRoomType(room)}
+                                    className="rounded border border-red-200 px-2 py-1 text-xs text-red-700"
+                                  >
+                                    Delete
+                                  </button>
+                                ) : null}
+                                {!canRoomEdit && !canRoomArchive ? (
+                                  <span className="text-xs opacity-60">Read only</span>
+                                ) : null}
+                              </div>
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+                {renderPagination()}
+              </section>
+            ) : activeTab === "inventory" ? (
+              <section className="overflow-hidden rounded-xl border border-[var(--color-border-warm)]">
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[1000px] text-left text-sm">
+                    <thead className="bg-[#051838]/5">
+                      <tr>
+                        {[
+                          "Room number",
+                          "Room type",
+                          "Floor",
+                          "Operational",
+                          "Housekeeping",
+                          "Available now",
+                          "Actions",
+                        ].map((header) => (
+                          <th key={header} className="px-4 py-3">
+                            {header}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {physicalRooms.length === 0 ? (
+                        <tr>
+                          <td
+                            colSpan={7}
+                            className="px-4 py-8 text-center text-[var(--color-text-primary)]/60"
+                          >
+                            No physical rooms found. Add each room number to build the room-type
+                            inventory.
+                          </td>
+                        </tr>
+                      ) : (
+                        physicalRooms.map((room) => (
+                          <tr key={room.id} className="border-t border-[var(--color-border-warm)]">
+                            <td className="px-4 py-3 font-semibold">{room.room_number}</td>
+                            <td className="px-4 py-3">{room.room_type_name}</td>
+                            <td className="px-4 py-3">{room.floor || "—"}</td>
+                            <td className="px-4 py-3">
+                              {room.is_active
+                                ? room.operational_status.replaceAll("_", " ")
+                                : "inactive"}
+                            </td>
+                            <td className="px-4 py-3">
+                              {room.housekeeping_status.replaceAll("_", " ")}
+                            </td>
+                            <td className="px-4 py-3">{room.available_now ? "Yes" : "No"}</td>
+                            <td className="px-4 py-3">
+                              {canInventoryManage && room.operational_status !== "retired" ? (
+                                <div className="flex gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => beginEdit("inventory", room)}
+                                    className="rounded border px-2 py-1 text-xs"
+                                  >
+                                    Edit
+                                  </button>
+                                  {room.is_active ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => void archivePhysicalRoom(room)}
+                                      className="rounded border border-red-200 px-2 py-1 text-xs text-red-700"
+                                    >
+                                      Retire
+                                    </button>
+                                  ) : null}
+                                </div>
+                              ) : (
+                                <span className="text-xs opacity-60">Read only</span>
+                              )}
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+                {renderPagination()}
+              </section>
+            ) : (
+              <section className="overflow-hidden rounded-xl border border-[var(--color-border-warm)]">
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[1000px] text-left text-sm">
+                    <thead className="bg-[#051838]/5">
+                      <tr>
+                        {[
+                          "Hall",
+                          "Capacity",
+                          "Guest range",
+                          "Location",
+                          "Status",
+                          "Public",
+                          "Actions",
+                        ].map((header) => (
+                          <th key={header} className="px-4 py-3">
+                            {header}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {halls.length === 0 ? (
+                        <tr>
+                          <td
+                            colSpan={7}
+                            className="px-4 py-8 text-center text-[var(--color-text-primary)]/60"
+                          >
+                            No banquet halls found. Add your first hall to get started.
+                          </td>
+                        </tr>
+                      ) : (
+                        halls.map((hall) => (
+                          <tr key={hall.id} className="border-t border-[var(--color-border-warm)]">
+                            <td className="px-4 py-3">
+                              <strong>{hall.name}</strong>
+                              <div className="text-xs opacity-60">{hall.slug}</div>
+                            </td>
+                            <td className="px-4 py-3">{hall.seating_capacity}</td>
+                            <td className="px-4 py-3">
+                              {hall.min_guests}-{hall.max_guests}
+                            </td>
+                            <td className="px-4 py-3">
+                              {[hall.floor, hall.dimensions].filter(Boolean).join(" · ") || "—"}
+                            </td>
+                            <td className="px-4 py-3">{hall.is_active ? "Active" : "Archived"}</td>
+                            <td className="px-4 py-3">{hall.is_public ? "Yes" : "No"}</td>
+                            <td className="px-4 py-3">
+                              <div className="flex gap-2">
+                                {canBanquetEdit ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => beginEdit("hall", hall)}
+                                    className="rounded border px-2 py-1 text-xs"
+                                  >
+                                    Edit
+                                  </button>
+                                ) : null}
+                                {canBanquetArchive && hall.is_active ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => void archiveRecord("hall", hall)}
+                                    className="rounded border border-red-200 px-2 py-1 text-xs text-red-700"
+                                  >
+                                    Archive
+                                  </button>
+                                ) : null}
+                                {canBanquetArchive ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => void deleteBanquetHall(hall)}
+                                    className="rounded border border-red-200 px-2 py-1 text-xs text-red-700"
+                                  >
+                                    Delete
+                                  </button>
+                                ) : null}
+                                {!canBanquetEdit && !canBanquetArchive ? (
+                                  <span className="text-xs opacity-60">Read only</span>
+                                ) : null}
+                              </div>
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+                {renderPagination()}
+              </section>
+            )}
+          </>
+        )}
       </div>
     </div>
   );

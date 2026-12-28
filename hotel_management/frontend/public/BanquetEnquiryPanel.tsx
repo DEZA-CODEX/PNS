@@ -113,6 +113,7 @@ export function BanquetEnquiryPanel({
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
+  const [consentGiven, setConsentGiven] = useState(false);
   const [services, setServices] = useState("");
   const [notes, setNotes] = useState("");
   const [quote, setQuote] = useState<Quote | null>(null);
@@ -186,6 +187,7 @@ export function BanquetEnquiryPanel({
             full_name: fullName,
             email: email || null,
             phone,
+            consent_given: consentGiven,
             hall_id: hall.id,
             rate_plan_id: activeRatePlan.id,
             package_id: selectedPackage,
@@ -223,6 +225,10 @@ export function BanquetEnquiryPanel({
       setError("Please enter a valid phone number.");
       return;
     }
+    if (!consentGiven) {
+      setError("Consent is required to submit this enquiry.");
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
@@ -238,6 +244,7 @@ export function BanquetEnquiryPanel({
             full_name: trimmedName,
             email: trimmedEmail || null,
             phone: trimmedPhone,
+            consent_given: true,
             hall_id: hall.id,
             rate_plan_id: activeRatePlan.id,
             package_id: activeRatePlan.packageId || null,
@@ -332,10 +339,7 @@ export function BanquetEnquiryPanel({
                     const nextHall = halls.find((item) => item.id === nextId);
                     if (nextHall) {
                       setGuests((current) =>
-                        Math.min(
-                          nextHall.max_guests,
-                          Math.max(nextHall.min_guests, current),
-                        ),
+                        Math.min(nextHall.max_guests, Math.max(nextHall.min_guests, current)),
                       );
                     }
                   }}
@@ -495,6 +499,19 @@ export function BanquetEnquiryPanel({
                 </dl>
               </section>
             ) : null}
+            <label className="flex items-start gap-3 text-sm text-white/80">
+              <input
+                required
+                type="checkbox"
+                checked={consentGiven}
+                onChange={(event) => setConsentGiven(event.target.checked)}
+                className="mt-1 accent-[#cda95c]"
+              />
+              <span>
+                I consent to PNS Hotel Nakshatra collecting and processing these details to respond
+                to my event enquiry.
+              </span>
+            </label>
             {error ? (
               <p
                 role="alert"

@@ -11,6 +11,11 @@ function toHotelIsoDateTime(value: string): string {
   return `${trimmed}:00+05:30`;
 }
 
+function currentHotelMonth(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+}
+
 type Choice = { id: string; name: string };
 type Item = Record<string, unknown> & {
   id: string;
@@ -36,6 +41,7 @@ type Item = Record<string, unknown> & {
   extra_hour_price?: unknown;
   decoration_charge?: unknown;
   meal_plan?: unknown;
+  booking_policy?: unknown;
   rate_date?: unknown;
   override_price?: unknown;
   adjustment_type?: unknown;
@@ -73,6 +79,9 @@ type Item = Record<string, unknown> & {
   notes?: unknown;
   additional_services?: unknown;
   total?: unknown;
+  payment_status?: unknown;
+  payment_method?: unknown;
+  email_status?: unknown;
   room_number?: unknown;
   entry_type?: unknown;
   start_at?: unknown;
@@ -591,6 +600,7 @@ function RoomPricingWorkspace({
   const [editingDailyRateId, setEditingDailyRateId] = useState<string | null>(null);
   const [newPlan, setNewPlan] = useState({
     name: "",
+    booking_policy: "",
     meal_plan: "room_only",
     base_price: "0",
     extra_adult_price: "0",
@@ -669,6 +679,7 @@ function RoomPricingWorkspace({
             body: JSON.stringify({
               room_type_id: roomTypeId,
               name: newPlan.name,
+              booking_policy: newPlan.booking_policy,
               meal_plan: newPlan.meal_plan,
               pricing_unit: "night",
               booking_mode: "overnight",
@@ -690,7 +701,7 @@ function RoomPricingWorkspace({
         );
         setSelectedPlanId(result.item.id);
         setEditingPlanId(null);
-        setNewPlan((current) => ({ ...current, name: "" }));
+        setNewPlan((current) => ({ ...current, name: "", booking_policy: "" }));
         await load(undefined, result.item.id);
       },
       editingPlanId ? "Room rate plan updated." : "Room rate plan created.",
@@ -745,6 +756,7 @@ function RoomPricingWorkspace({
     setEditingPlanId(plan.id);
     setNewPlan({
       name: String(plan.name ?? ""),
+      booking_policy: String(plan.booking_policy ?? ""),
       meal_plan: String(plan.meal_plan ?? "room_only"),
       base_price: String(plan.base_price ?? "0"),
       extra_adult_price: String(plan.extra_adult_price ?? "0"),
@@ -829,6 +841,20 @@ function RoomPricingWorkspace({
               onChange={(v) => setNewPlan({ ...newPlan, name: v })}
               required
             />
+            <label className="text-sm sm:col-span-2 xl:col-span-4">
+              Booking and cancellation policy shown to guests
+              <textarea
+                rows={4}
+                maxLength={4_000}
+                value={newPlan.booking_policy}
+                onChange={(event) => setNewPlan({ ...newPlan, booking_policy: event.target.value })}
+                placeholder="Enter the approved terms for this rate plan."
+                className="mt-1 w-full rounded-lg border border-[var(--color-border-warm)] bg-white px-3 py-2 text-sm"
+              />
+              <span className="mt-1 block text-xs text-muted-foreground">
+                Leave blank if this rate plan has no additional published terms.
+              </span>
+            </label>
             <Select
               label="Food plan"
               value={newPlan.meal_plan}
@@ -944,7 +970,11 @@ function RoomPricingWorkspace({
                 className={`${outlineButtonClass} sm:col-span-2 xl:col-span-4`}
                 onClick={() => {
                   setEditingPlanId(null);
-                  setNewPlan((current) => ({ ...current, name: "" }));
+                  setNewPlan((current) => ({
+                    ...current,
+                    name: "",
+                    booking_policy: "",
+                  }));
                 }}
               >
                 Cancel editing
@@ -1717,7 +1747,8 @@ function MediaWorkspace({
   }
 
   async function deleteImage(image: Item) {
-    if (!window.confirm("Delete this hotel image from the local image folder and its metadata?")) return;
+    if (!window.confirm("Delete this hotel image from the local image folder and its metadata?"))
+      return;
     await feedback.perform(async () => {
       await request(`/hotel/admin/${prefix}-images/${image.id}`, { method: "DELETE" });
       await load();
@@ -1729,8 +1760,8 @@ function MediaWorkspace({
       <section className="rounded-xl border border-[var(--color-border-warm)] bg-white/40 p-5">
         <h3 className="text-lg font-semibold">Hotel images and gallery</h3>
         <p className="mt-1 text-sm text-muted-foreground">
-          Upload validated images to the local image folder or add an external URL; mark primary images
-          and reorder the gallery.
+          Upload validated images to the local image folder or add an external URL; mark primary
+          images and reorder the gallery.
         </p>
         <div className="mt-4 max-w-md">
           <Selector
@@ -1812,79 +1843,79 @@ function MediaWorkspace({
             images.map((image) => {
               const safeUrl = safePublicImageUrl(typeof image.url === "string" ? image.url : null);
               return (
-              <article key={image.id} className="overflow-hidden rounded-xl border bg-white/40">
-                {safeUrl ? (
-                  <img
-                    src={safeUrl}
-                    alt={String(image.alt_text || "")}
-                    className="aspect-[4/3] w-full object-cover"
-                  />
-                ) : (
-                  <div className="flex aspect-[4/3] w-full items-center justify-center bg-slate-100 text-xs text-slate-500">
-                    Image preview unavailable
-                  </div>
-                )}
-                <div className="space-y-3 p-4">
-                  <p className="text-xs text-muted-foreground">
-                    {String(image.image_category)} · order {String(image.display_order)}
-                    {image.is_primary ? " · primary" : ""}
-                  </p>
-                  <p className="text-sm">{String(image.alt_text || "No alt text")}</p>
-                  {canManage ? (
-                    <div className="flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        disabled={feedback.busy}
-                        className={outlineButtonClass}
-                        onClick={() => {
-                          const next = window.prompt(
-                            "Image alt text",
-                            String(image.alt_text ?? ""),
-                          );
-                          if (next !== null) void patchImage(image, { alt_text: next });
-                        }}
-                      >
-                        Edit alt text
-                      </button>
-                      <button
-                        type="button"
-                        disabled={feedback.busy}
-                        className={outlineButtonClass}
-                        onClick={() => {
-                          const next = window.prompt(
-                            "Gallery display order",
-                            String(image.display_order ?? 0),
-                          );
-                          const trimmed = next?.trim() ?? "";
-                          if (/^\d+$/u.test(trimmed)) {
-                            void patchImage(image, { display_order: Number(trimmed) });
-                          }
-                        }}
-                      >
-                        Reorder
-                      </button>
-                      {!image.is_primary ? (
+                <article key={image.id} className="overflow-hidden rounded-xl border bg-white/40">
+                  {safeUrl ? (
+                    <img
+                      src={safeUrl}
+                      alt={String(image.alt_text || "")}
+                      className="aspect-[4/3] w-full object-cover"
+                    />
+                  ) : (
+                    <div className="flex aspect-[4/3] w-full items-center justify-center bg-slate-100 text-xs text-slate-500">
+                      Image preview unavailable
+                    </div>
+                  )}
+                  <div className="space-y-3 p-4">
+                    <p className="text-xs text-muted-foreground">
+                      {String(image.image_category)} · order {String(image.display_order)}
+                      {image.is_primary ? " · primary" : ""}
+                    </p>
+                    <p className="text-sm">{String(image.alt_text || "No alt text")}</p>
+                    {canManage ? (
+                      <div className="flex flex-wrap gap-2">
                         <button
                           type="button"
                           disabled={feedback.busy}
                           className={outlineButtonClass}
-                          onClick={() => void patchImage(image, { is_primary: true })}
+                          onClick={() => {
+                            const next = window.prompt(
+                              "Image alt text",
+                              String(image.alt_text ?? ""),
+                            );
+                            if (next !== null) void patchImage(image, { alt_text: next });
+                          }}
                         >
-                          Set primary
+                          Edit alt text
                         </button>
-                      ) : null}
-                      <button
-                        type="button"
-                        disabled={feedback.busy}
-                        className={outlineButtonClass}
-                        onClick={() => void deleteImage(image)}
-                      >
-                        Delete
-                      </button>
-                    </div>
-                  ) : null}
-                </div>
-              </article>
+                        <button
+                          type="button"
+                          disabled={feedback.busy}
+                          className={outlineButtonClass}
+                          onClick={() => {
+                            const next = window.prompt(
+                              "Gallery display order",
+                              String(image.display_order ?? 0),
+                            );
+                            const trimmed = next?.trim() ?? "";
+                            if (/^\d+$/u.test(trimmed)) {
+                              void patchImage(image, { display_order: Number(trimmed) });
+                            }
+                          }}
+                        >
+                          Reorder
+                        </button>
+                        {!image.is_primary ? (
+                          <button
+                            type="button"
+                            disabled={feedback.busy}
+                            className={outlineButtonClass}
+                            onClick={() => void patchImage(image, { is_primary: true })}
+                          >
+                            Set primary
+                          </button>
+                        ) : null}
+                        <button
+                          type="button"
+                          disabled={feedback.busy}
+                          className={outlineButtonClass}
+                          onClick={() => void deleteImage(image)}
+                        >
+                          Delete
+                        </button>
+                      </div>
+                    ) : null}
+                  </div>
+                </article>
               );
             })
           ) : (
@@ -1985,17 +2016,12 @@ function ReservationsWorkspace({
               Review live database reservations and transition their status.
             </p>
           </div>
-          <Select
-            label="Status filter"
-            value={status}
-            onChange={setStatus}
-            items={statusOptions}
-          />
+          <Select label="Status filter" value={status} onChange={setStatus} items={statusOptions} />
         </div>
       </section>
       <Feedback error={feedback.error} notice={feedback.notice} />
       <section className="overflow-x-auto rounded-xl border border-[var(--color-border-warm)]">
-        <table className="w-full min-w-[850px] text-left text-sm">
+        <table className="w-full min-w-[1100px] text-left text-sm">
           <thead className="bg-[#051838]/5">
             <tr>
               {[
@@ -2003,6 +2029,8 @@ function ReservationsWorkspace({
                 "Guest",
                 kind === "room" ? "Stay / room" : "Event / hall",
                 "Total",
+                "Payment",
+                "Email",
                 "Status",
                 "Actions",
               ].map((name) => (
@@ -2022,6 +2050,7 @@ function ReservationsWorkspace({
                     : (item.booking_status ?? item.reservation_status ?? item.status),
                 );
                 const guestEmail = String(item.customer_email ?? item.email ?? "");
+                const emailStatus = String(item.email_status ?? "not_queued");
                 const startLabel = String(item.check_in_at ?? item.event_start_at ?? "");
                 const endLabel = String(item.check_out_at ?? item.event_end_at ?? "");
                 const servicesList = Array.isArray(item.additional_services)
@@ -2074,6 +2103,11 @@ function ReservationsWorkspace({
                     <td className="px-4 py-3">
                       {String(item.currency ?? "INR")} {String(item.total ?? "—")}
                     </td>
+                    <td className="px-4 py-3 capitalize">
+                      {String(item.payment_status ?? "unpaid")} ·{" "}
+                      {String(item.payment_method ?? "pay_at_hotel").replaceAll("_", " ")}
+                    </td>
+                    <td className="px-4 py-3 capitalize">{emailStatus.replaceAll("_", " ")}</td>
                     <td className="px-4 py-3">{currentStatus}</td>
                     <td className="px-4 py-3">
                       {canManage ? (
@@ -2136,7 +2170,7 @@ function ReservationsWorkspace({
               })
             ) : (
               <tr>
-                <td colSpan={6} className="px-4 py-8 text-center text-muted-foreground">
+                <td colSpan={8} className="px-4 py-8 text-center text-muted-foreground">
                   No reservations match this filter.
                 </td>
               </tr>
@@ -2162,6 +2196,7 @@ function AvailabilityWorkspace({
   canReadCalendar?: boolean;
 }) {
   const [roomId, setRoomId] = useState("");
+  const [filterRoomId, setFilterRoomId] = useState("");
   const [blockHallId, setBlockHallId] = useState("");
   const [filterHallId, setFilterHallId] = useState("");
   const [startAt, setStartAt] = useState("");
@@ -2169,25 +2204,30 @@ function AvailabilityWorkspace({
   const [reason, setReason] = useState("");
   const [items, setItems] = useState<Item[]>([]);
   const [calendar, setCalendar] = useState<Item[]>([]);
-  const [month, setMonth] = useState(() => new Date().toISOString().slice(0, 7));
+  const [month, setMonth] = useState(currentHotelMonth);
   const feedback = useFeedback();
   const { perform } = feedback;
   const isRoom = kind === "room";
   const blockPath = isRoom ? "/hotel/admin/room-blocks" : "/hotel/admin/banquet-blocks";
   const calendarQuery = useMemo(() => {
-    const validMonth = /^\d{4}-(0[1-9]|1[0-2])$/u.test(month)
-      ? month
-      : new Date().toISOString().slice(0, 7);
+    const validMonth = /^\d{4}-(0[1-9]|1[0-2])$/u.test(month) ? month : currentHotelMonth();
     const year = Number(validMonth.substring(0, 4));
     const monthNumber = Number(validMonth.substring(5, 7));
-    const start = new Date(Date.UTC(year, monthNumber - 1, 1));
-    const end = new Date(Date.UTC(year, monthNumber, 1));
+    const start = `${validMonth}-01`;
+    const endDate = new Date(Date.UTC(year, monthNumber, 1));
+    const end = `${endDate.getUTCFullYear()}-${String(endDate.getUTCMonth() + 1).padStart(2, "0")}-01`;
     return new URLSearchParams({
-      start_at: `${start.toISOString().slice(0, 19)}+00:00`,
-      end_at: `${end.toISOString().slice(0, 19)}+00:00`,
-      ...(filterHallId ? { hall_id: filterHallId } : {}),
+      start_at: `${start}T00:00:00+05:30`,
+      end_at: `${end}T00:00:00+05:30`,
+      ...(isRoom
+        ? filterRoomId
+          ? { room_id: filterRoomId }
+          : {}
+        : filterHallId
+          ? { hall_id: filterHallId }
+          : {}),
     });
-  }, [month, filterHallId]);
+  }, [filterHallId, filterRoomId, isRoom, month]);
   const load = useCallback(
     async (signal?: AbortSignal) => {
       if (isRoom || canManage) {
@@ -2199,12 +2239,26 @@ function AvailabilityWorkspace({
       } else {
         setItems([]);
       }
-      if (!isRoom && canReadCalendar) {
-        const events = await request<{ items: Item[] }>(
-          `/hotel/admin/banquet-calendar?${calendarQuery}`,
+      if (isRoom || canReadCalendar) {
+        const events = await request<{ items: Item[]; rooms?: Item[] }>(
+          `/hotel/admin/${isRoom ? "room" : "banquet"}-calendar?${calendarQuery}`,
           signal ? { signal } : undefined,
         );
-        if (!signal?.aborted) setCalendar(events.items);
+        if (!signal?.aborted) {
+          setCalendar(
+            isRoom
+              ? [
+                  ...(events.rooms ?? []).map((room) => ({
+                    ...room,
+                    entry_type: "inventory",
+                    status: room["operational_status"],
+                    label: `Housekeeping: ${String(room["housekeeping_status"])}`,
+                  })),
+                  ...events.items,
+                ]
+              : events.items,
+          );
+        }
       }
     },
     [blockPath, calendarQuery, canManage, canReadCalendar, isRoom],
@@ -2312,13 +2366,16 @@ function AvailabilityWorkspace({
         ) : null}
       </section>
       <Feedback error={feedback.error} notice={feedback.notice} />
-      {!isRoom && canReadCalendar ? (
+      {isRoom || canReadCalendar ? (
         <section className="rounded-xl border border-[var(--color-border-warm)] bg-white/40 p-5">
+          <h3 className="mb-4 text-lg font-semibold">
+            {isRoom ? "Physical room inventory calendar" : "Banquet calendar"}
+          </h3>
           <div className="grid gap-3 sm:grid-cols-2">
             <Field
               label="Calendar month"
               type="date"
-              value={`${/^\d{4}-(0[1-9]|1[0-2])$/u.test(month) ? month : new Date().toISOString().slice(0, 7)}-01`}
+              value={`${/^\d{4}-(0[1-9]|1[0-2])$/u.test(month) ? month : currentHotelMonth()}-01`}
               onChange={(value) => {
                 const candidate = value.slice(0, 7);
                 if (/^\d{4}-(0[1-9]|1[0-2])$/u.test(candidate)) {
@@ -2326,12 +2383,24 @@ function AvailabilityWorkspace({
                 }
               }}
             />
-            <Selector
-              label="Filter hall"
-              value={filterHallId}
-              items={owners}
-              onChange={setFilterHallId}
-            />
+            {isRoom ? (
+              <Selector
+                label="Filter physical room"
+                value={filterRoomId}
+                items={rooms.map((room) => ({
+                  id: String(room.id),
+                  name: `${String(room.room_number)} · ${String(room.room_type_name)}`,
+                }))}
+                onChange={setFilterRoomId}
+              />
+            ) : (
+              <Selector
+                label="Filter hall"
+                value={filterHallId}
+                items={owners}
+                onChange={setFilterHallId}
+              />
+            )}
           </div>
           <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {calendar.length ? (
@@ -2341,14 +2410,22 @@ function AvailabilityWorkspace({
                   className="rounded-lg border p-4 text-sm"
                 >
                   <strong>
-                    {String(entry.hall_name)} · {String(entry.entry_type)}
+                    {String(isRoom ? entry.room_number : entry.hall_name)} ·{" "}
+                    {String(entry.entry_type)}
                   </strong>
                   <p className="mt-2 text-xs text-muted-foreground">
-                    {String(entry.start_at)} – {String(entry.end_at)}
+                    {entry.start_at
+                      ? `${String(entry.start_at)} – ${String(entry.end_at)}`
+                      : "Inventory status"}
                   </p>
                   <p className="mt-1">
                     {String(entry.label)} · {String(entry.status)}
                   </p>
+                  {isRoom && entry.entry_type === "reservation" ? (
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      {String(entry["adults"])} adults · {String(entry["children"])} children
+                    </p>
+                  ) : null}
                 </article>
               ))
             ) : (

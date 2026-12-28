@@ -85,6 +85,7 @@ celery_app.conf.update(
         "pns.tasks.convert_image_batch": {"queue": "pns-converter"},
         "pns.tasks.cleanup_converter_batches": {"queue": "pns-maintenance"},
         "pns.tasks.expire_hotel_booking_holds": {"queue": "pns-maintenance"},
+        "pns.tasks.dispatch_hotel_email_outbox": {"queue": "pns-maintenance"},
     },
     worker_prefetch_multiplier=1,
     worker_max_tasks_per_child=500,
@@ -135,6 +136,10 @@ celery_app.conf.update(
         "expire-hotel-booking-holds": {
             "task": "pns.tasks.expire_hotel_booking_holds",
             "schedule": 60.0,
+        },
+        "dispatch-hotel-email-outbox": {
+            "task": "pns.tasks.dispatch_hotel_email_outbox",
+            "schedule": settings.celery_job_dispatch_interval_seconds,
         },
     },
 )

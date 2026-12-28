@@ -37,6 +37,7 @@ class SpecificationAssignment(StrictPayload):
 class RoomRatePlanPayload(StrictPayload):
     room_type_id: UUID
     name: str = Field(min_length=1, max_length=120)
+    booking_policy: str = Field(default="", max_length=4_000)
     meal_plan: str = Field(default="room_only", min_length=1, max_length=50)
     pricing_unit: Literal["night", "hour"] = "night"
     booking_mode: Literal["overnight", "hourly", "both"] = "overnight"
@@ -64,6 +65,7 @@ class RoomRatePlanPayload(StrictPayload):
 class RoomRatePlanPatch(StrictPayload):
     room_type_id: UUID | None = None
     name: str | None = Field(default=None, min_length=1, max_length=120)
+    booking_policy: str = Field(default="", max_length=4_000)
     meal_plan: str | None = Field(default=None, min_length=1, max_length=50)
     pricing_unit: Literal["night", "hour"] | None = None
     booking_mode: Literal["overnight", "hourly", "both"] | None = None

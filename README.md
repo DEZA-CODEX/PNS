@@ -58,11 +58,12 @@ dependencies are in `backend/requirements.txt`.
 ## Database and admin setup
 
 Apply the existing SQL migrations only if they have not already been applied. The image-content
-migration adds nullable columns and does not reset or delete existing data. The checked-in schema provides admin users,
-Super Admins, roles, groups, permissions, sessions, audit events, managed images, and image
-manifest configuration. No backend table definitions exist for hotel inventory, bookings,
-enquiries, banquet management, or general website content, so no replacement CRUD APIs are
-invented for those areas.
+migration adds nullable columns and does not reset or delete existing data. The checked-in schema
+provides admin users, Super Admins, roles, groups, permissions, sessions, audit events, managed
+images, and image manifest configuration. Hotel room inventory, bookings, physical-room
+allocations, pricing, and banquet operations are defined by the additive hotel migrations under
+`supabase/migrations/` and use the FastAPI service described below. General website content remains
+outside that hotel schema.
 
 After confirming the existing RBAC schema is present, create the initial Super Admin without
 overwriting an existing account:

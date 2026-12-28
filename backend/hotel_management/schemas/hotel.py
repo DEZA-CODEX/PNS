@@ -185,10 +185,14 @@ class DailyRatePayload(StrictPayload):
         return self
 
 
+class GuestOccupancy(StrictPayload):
+    adults: int = Field(ge=0, le=40)
+    children: int = Field(default=0, ge=0, le=40)
+
+
 class RoomReservationPayload(StrictPayload):
-    full_name: str = Field(min_length=2, max_length=160)
-    email: str | None = Field(default=None, max_length=254)
-    phone: str = Field(min_length=5, max_length=40)
+    customer_id: UUID
+    customer_access_token: str = Field(min_length=32, max_length=128)
     room_type_id: UUID
     rate_plan_id: UUID
     check_in_at: datetime
@@ -196,20 +200,65 @@ class RoomReservationPayload(StrictPayload):
     adults: int = Field(ge=1, le=40)
     children: int = Field(default=0, ge=0, le=40)
     rooms: int = Field(default=1, ge=1, le=20)
+    guest_occupancies: list[GuestOccupancy] | None = None
     meal_plan: str = Field(default="room_only", min_length=1, max_length=50)
     expected_total: Decimal | None = Field(default=None, ge=0)
-
-    @field_validator("email")
-    @classmethod
-    def validate_email(cls, value: str | None) -> str | None:
-        return _validate_optional_email(value)
 
     @model_validator(mode="after")
     def validate_stay(self) -> RoomReservationPayload:
         _validate_stay_window(self.check_in_at, self.check_out_at)
         if self.adults + self.children < 1:
             raise ValueError("At least one guest is required.")
+        if self.guest_occupancies is not None and (
+            len(self.guest_occupancies) != self.rooms
+            or sum(room.adults for room in self.guest_occupancies) != self.adults
+            or sum(room.children for room in self.guest_occupancies) != self.children
+        ):
+            raise ValueError("Guest details must match the requested room count and guest totals.")
         return self
+
+
+class PublicCustomerPayload(StrictPayload):
+    full_name: str = Field(min_length=2, max_length=150)
+    email: str = Field(min_length=3, max_length=254)
+    phone: str = Field(min_length=8, max_length=20, pattern=r"^\+[1-9][0-9]{7,14}$")
+    consent_given: Literal[True]
+
+    @field_validator("email")
+    @classmethod
+    def validate_required_email(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if len(normalized) > 254 or not _EMAIL_RE.fullmatch(normalized):
+            raise ValueError("Enter a valid email address.")
+        return normalized
+
+
+class CustomerEmailVerificationPayload(StrictPayload):
+    verification_id: UUID
+    code: str = Field(pattern=r"^[0-9]{6}$")
+
+
+class CustomerPatchPayload(StrictPayload):
+    full_name: str | None = Field(default=None, min_length=2, max_length=150)
+    email: str | None = Field(default=None, min_length=3, max_length=254)
+    phone: str | None = Field(default=None, min_length=8, max_length=20)
+
+    @field_validator("email")
+    @classmethod
+    def validate_patch_email(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = value.strip().lower()
+        if len(normalized) > 254 or not _EMAIL_RE.fullmatch(normalized):
+            raise ValueError("Enter a valid email address.")
+        return normalized
+
+    @field_validator("phone")
+    @classmethod
+    def validate_patch_phone(cls, value: str | None) -> str | None:
+        if value is not None and not re.fullmatch(r"\+[1-9][0-9]{7,14}", value):
+            raise ValueError("Enter a valid phone number with country code, such as +919876543210.")
+        return value
 
 
 class RoomBlockPayload(StrictPayload):
@@ -267,6 +316,35 @@ class RoomQuotePayload(StrictPayload):
     def validate_stay(self) -> RoomQuotePayload:
         _validate_stay_window(self.check_in_at, self.check_out_at)
         if self.adults + self.children < 1:
+            raise ValueError("At least one guest is required.")
+        return self
+
+
+class PublicBookingPayload(StrictPayload):
+    room_type_id: UUID
+    rate_plan_id: UUID
+    check_in: date
+    check_out: date
+    rooms: list[GuestOccupancy] = Field(min_length=1, max_length=20)
+    customer_id: UUID
+    customer_access_token: str = Field(min_length=32, max_length=128)
+    payment_method: Literal["pay_at_hotel"] = "pay_at_hotel"
+    meal_plan: str = Field(default="room_only", min_length=1, max_length=50)
+    idempotency_key: str = Field(min_length=16, max_length=128)
+    expected_total: Decimal | None = Field(default=None, ge=0)
+
+    @field_validator("idempotency_key")
+    @classmethod
+    def validate_idempotency_key(cls, value: str) -> str:
+        if any(char.isspace() for char in value):
+            raise ValueError("The idempotency key cannot contain whitespace.")
+        return value
+
+    @model_validator(mode="after")
+    def validate_stay_dates(self) -> PublicBookingPayload:
+        if self.check_out <= self.check_in:
+            raise ValueError("Check-out must be later than check-in.")
+        if sum(room.adults + room.children for room in self.rooms) < 1:
             raise ValueError("At least one guest is required.")
         return self
 
@@ -374,6 +452,7 @@ class BanquetEnquiryPayload(StrictPayload):
     full_name: str = Field(min_length=2, max_length=160)
     email: str | None = Field(default=None, max_length=254)
     phone: str = Field(min_length=5, max_length=40)
+    consent_given: Literal[True]
     hall_id: UUID
     rate_plan_id: UUID
     package_id: UUID | None = None

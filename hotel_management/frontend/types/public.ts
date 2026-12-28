@@ -1,6 +1,7 @@
 export type PublicRoomRatePlan = {
   id: string;
   name: string;
+  bookingPolicy: string;
   mealPlan: string;
   basePrice: number | string;
   currency: string;
