@@ -42,11 +42,17 @@ export function Legal({ path }: { path: keyof typeof legalContent }) {
       <main className="readable-content min-h-[70vh] bg-background px-6 pb-24 pt-40 lg:px-12 lg:pt-52">
         <div className="mx-auto max-w-3xl">
           <p className="eyebrow text-gold">{HOTEL_CONTACT.name}</p>
-          <h1 className="mt-5 font-display text-[clamp(3.5rem,8vw,7rem)] leading-[0.85] text-ink">
+          <h1
+            data-pns-motion="hero"
+            className="mt-5 font-display text-[clamp(3.5rem,8vw,7rem)] leading-[0.85] text-ink"
+          >
             {content.title}
           </h1>
           <div className="gold-rule mt-8" />
-          <p className="mt-8 max-w-2xl text-base leading-relaxed text-muted-foreground">
+          <p
+            data-pns-motion="copy"
+            className="mt-8 max-w-2xl text-base leading-relaxed text-muted-foreground"
+          >
             {content.text}
           </p>
           <p className="mt-4 max-w-2xl text-sm text-muted-foreground">

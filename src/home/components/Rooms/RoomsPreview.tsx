@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { PointerEvent } from "react";
 import Link from "next/link";
 import type { BookingDetails } from "@/home/components/Booking/BookingWidget";
 import { apiFetch } from "@/lib/api-client";
@@ -11,15 +10,6 @@ import type { PublicRoomType } from "../../../../hotel_management/frontend/types
 type RoomsPreviewProps = {
   onBook?: (details?: BookingDetails, initialRoomId?: string) => void;
 };
-
-function setPanelTilt(element: HTMLElement, event: PointerEvent<HTMLElement>) {
-  if (event.pointerType !== "mouse") return;
-  const bounds = element.getBoundingClientRect();
-  const rotateX = ((event.clientY - bounds.top) / bounds.height - 0.5) * -3;
-  const rotateY = ((event.clientX - bounds.left) / bounds.width - 0.5) * 4;
-  element.style.setProperty("--panel-rotate-x", `${rotateX}deg`);
-  element.style.setProperty("--panel-rotate-y", `${rotateY}deg`);
-}
 
 function RoomPanel({
   room,
@@ -41,110 +31,90 @@ function RoomPanel({
     [room.images],
   );
   const [activeImageIndex, setActiveImageIndex] = useState(0);
-  const imageIds = safeImages.map((image) => image.id).join("|");
-  const safeImageIndex = safeImages.length > 0 ? activeImageIndex % safeImages.length : 0;
-
+  const image = safeImages.length ? safeImages[activeImageIndex % safeImages.length] : undefined;
   useEffect(() => {
-    if (safeImages.length < 2 || window.matchMedia("(prefers-reduced-motion: reduce)").matches)
+    if (
+      !active ||
+      safeImages.length < 2 ||
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    )
       return;
     const timer = window.setInterval(
       () => setActiveImageIndex((current) => (current + 1) % safeImages.length),
       6000,
     );
     return () => window.clearInterval(timer);
-  }, [imageIds, safeImages.length]);
+  }, [active, safeImages.length]);
 
   return (
     <article
-      className={`editorial-carousel-item group relative min-h-[15rem] overflow-hidden border border-gold/40 bg-ink md:min-h-[20rem] ${active ? "editorial-carousel-item-active md:col-span-6 md:row-span-2" : "md:col-span-6"}`}
-      data-active={active}
+      className="group flex min-w-0 flex-col border border-navy/15 bg-[var(--color-ivory)] transition-[border-color,box-shadow] duration-300 hover:border-gold/70 hover:shadow-xl"
       data-room-type={room.slug}
+      data-active={active}
       data-home-reveal
-      onPointerMove={(event) => setPanelTilt(event.currentTarget, event)}
-      onPointerLeave={(event) => {
-        event.currentTarget.style.setProperty("--panel-rotate-x", "0deg");
-        event.currentTarget.style.setProperty("--panel-rotate-y", "0deg");
-      }}
     >
       <button
         type="button"
-        onClick={onSelect}
         aria-label={`Show ${room.name}`}
         aria-pressed={active}
-        className="absolute inset-0 z-10 cursor-pointer"
-      />
-      {safeImages.length ? (
-        safeImages.map((image, index) => (
+        onClick={onSelect}
+        className="relative block aspect-[4/3] w-full overflow-hidden bg-[var(--color-navy)] text-[var(--color-ivory)]"
+      >
+        {image ? (
           <img
             key={image.id}
             src={image.url}
-            alt={image.altText}
-            loading={active && index === safeImageIndex ? "eager" : "lazy"}
-            fetchPriority={active && index === safeImageIndex ? "high" : "auto"}
-            width="1200"
-            height="800"
-            aria-hidden={index !== safeImageIndex}
-            className={`absolute inset-0 size-full object-cover object-center transition-[opacity,transform] duration-[1200ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
-              index === safeImageIndex ? "opacity-100" : "opacity-0"
-            }`}
+            alt={image.altText || room.name}
+            loading="lazy"
+            decoding="async"
+            width={1200}
+            height={900}
+            className="size-full object-cover transition-transform duration-700 group-hover:scale-[1.04] motion-reduce:transform-none"
           />
-        ))
-      ) : (
-        <div className="absolute inset-0 bg-[radial-gradient(circle_at_75%_35%,rgba(207,140,85,0.18),transparent_34%),linear-gradient(120deg,#051838_0%,#051838_100%)]" />
-      )}
-      <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-ink/90 via-ink/15 to-transparent" />
-      <div className="pointer-events-none absolute inset-x-6 bottom-6 z-20 md:inset-x-8 md:bottom-8">
-        <p className="eyebrow text-gold">Up to {room.max_occupancy} guests</p>
-        <h3
-          className={`mt-2 font-display leading-none text-[var(--color-ivory)] ${
-            active ? "text-5xl md:text-7xl" : "text-4xl"
-          }`}
-        >
+        ) : (
+          <span className="absolute inset-0 grid place-items-center text-sm">
+            Room photo unavailable
+          </span>
+        )}
+        <span className="absolute bottom-4 right-4 border border-gold/50 bg-[var(--color-navy)]/90 px-3 py-1.5 text-[0.68rem] uppercase tracking-wider text-[var(--color-ivory)]">
+          Up to {room.max_occupancy} guests
+        </span>
+      </button>
+      <div className="flex flex-1 flex-col px-5 pb-6 pt-5 sm:px-6">
+        <h3 className="font-display text-[clamp(1.8rem,3vw,2.6rem)] leading-none text-[var(--color-navy)]">
           {room.name}
         </h3>
-        <div
-          className={`overflow-hidden transition-[max-height,opacity,transform] duration-700 ${
-            active ? "mt-4 max-h-52 translate-y-0 opacity-100" : "max-h-0 translate-y-3 opacity-0"
-          }`}
-        >
-          <p className="editorial-panel-copy max-w-xl text-sm leading-relaxed">
-            {room.description}
+        <p className="mt-3 line-clamp-2 text-sm leading-relaxed text-muted-foreground">
+          {room.description}
+        </p>
+        {room.bed_configuration ? (
+          <p className="mt-3 text-xs font-semibold uppercase tracking-wider text-[var(--color-navy-soft)]">
+            {room.bed_configuration}
           </p>
-          <div className="mt-4 flex flex-wrap gap-x-4 gap-y-2 text-cream/80">
-            {room.amenities.map((amenity) => (
-              <span key={amenity.id} className="editorial-panel-copy eyebrow text-[0.62rem]">
-                {amenity.name}
-              </span>
-            ))}
-            {room.bed_configuration ? (
-              <span className="editorial-panel-copy eyebrow text-[0.62rem]">
-                {room.bed_configuration}
-              </span>
-            ) : null}
-          </div>
-          <div className="pointer-events-auto mt-5 flex flex-wrap items-center gap-4">
-            <Link
-              href={`/rooms#room-${room.slug}`}
-              className="editorial-panel-button luxury-button-ghost px-4 py-2"
+        ) : null}
+        <div className="mt-4 flex flex-wrap gap-x-3 gap-y-2 text-[0.72rem] text-muted-foreground">
+          {room.amenities.slice(0, 4).map((amenity) => (
+            <span key={amenity.id}>{amenity.name}</span>
+          ))}
+        </div>
+        <div className="mt-auto flex flex-wrap items-center justify-between gap-3 pt-5">
+          <Link href={`/rooms#room-${room.slug}`} className="text-link">
+            Room details
+          </Link>
+          {onBook ? (
+            <button
+              type="button"
+              onClick={() => onBook(undefined, room.id)}
+              className="luxury-button luxury-button-hover px-4 py-2"
             >
-              Room details
-            </Link>
-            {onBook ? (
-              <button
-                type="button"
-                onClick={() => onBook(undefined, room.id)}
-                className="luxury-button luxury-button-hover px-4 py-2"
-              >
-                Book this room
-              </button>
-            ) : null}
-          </div>
+              Book this room
+            </button>
+          ) : null}
         </div>
       </div>
     </article>
   );
 }
-
 export function RoomsPreview({ onBook }: RoomsPreviewProps) {
   const [rooms, setRooms] = useState<PublicRoomType[]>([]);
   const [loading, setLoading] = useState(true);
@@ -178,12 +148,6 @@ export function RoomsPreview({ onBook }: RoomsPreviewProps) {
     return () => controller.abort();
   }, []);
 
-  const orderedRooms = useMemo(() => {
-    if (!rooms.length) return [];
-    const activeRoom = rooms[activeIndex] ?? rooms[0];
-    return activeRoom ? [activeRoom, ...rooms.filter((_, index) => index !== activeIndex)] : [];
-  }, [activeIndex, rooms]);
-
   const changeBy = (direction: number) => {
     if (!rooms.length) return;
     setActiveIndex((current) => (current + direction + rooms.length) % rooms.length);
@@ -193,12 +157,15 @@ export function RoomsPreview({ onBook }: RoomsPreviewProps) {
     <section id="stay" className="bg-[var(--color-surface-blue-soft)] px-6 py-24 lg:px-12 lg:py-32">
       <div className="mx-auto max-w-[1400px]">
         <h2
-          className="max-w-4xl font-display text-[clamp(2.8rem,7vw,6rem)] leading-[0.86] tracking-[-0.02em] text-cream"
+          className="mx-auto max-w-4xl text-center font-display text-[clamp(2.6rem,5.7vw,5.4rem)] leading-[0.96] tracking-[-0.02em] text-cream"
           data-home-reveal
         >
           Rooms <span className="italic text-gold">&amp; suites</span>
         </h2>
-        <p className="mt-7 max-w-lg text-sm leading-relaxed text-muted-foreground" data-home-reveal>
+        <p
+          className="mx-auto mt-5 max-w-lg text-center text-sm leading-relaxed text-muted-foreground"
+          data-home-reveal
+        >
           Browse active room types and their current facilities.
         </p>
         {loading ? (
@@ -227,7 +194,7 @@ export function RoomsPreview({ onBook }: RoomsPreviewProps) {
             <div
               role="region"
               aria-roledescription="carousel"
-              className="editorial-carousel editorial-carousel-rooms mt-12 grid gap-3 md:auto-rows-[minmax(12rem,1fr)] md:grid-cols-12 md:gap-4"
+              className="mt-12 grid grid-cols-1 gap-6 sm:grid-cols-2 xl:grid-cols-3"
               onPointerDown={(event) => {
                 if (event.pointerType === "touch") swipeStart.current = event.clientX;
               }}
@@ -244,7 +211,7 @@ export function RoomsPreview({ onBook }: RoomsPreviewProps) {
               tabIndex={0}
               aria-label="Room showcase"
             >
-              {orderedRooms.map((room) => (
+              {rooms.map((room) => (
                 <RoomPanel
                   key={room.id}
                   room={room}
