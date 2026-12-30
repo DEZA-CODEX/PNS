@@ -1,13 +1,69 @@
 from __future__ import annotations
 
+import asyncio
+import json
+import logging
 from typing import Any
+from uuid import UUID
 
 import pytest
+from sqlalchemy.exc import ResourceClosedError
 
 from app.core.config import Settings
 from hotel_management.payments.factory import get_payment_provider
+from hotel_management.services import customer_service
 from hotel_management.services import email_delivery
 from hotel_management import tasks as hotel_tasks
+
+
+def test_customer_verification_returns_outbox_id_and_queues_code(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    verification_id = UUID("00000000-0000-0000-0000-000000000001")
+    outbox_id = UUID("00000000-0000-0000-0000-000000000002")
+    statements: list[tuple[str, dict[str, Any]]] = []
+
+    class Result:
+        def __init__(self, value: UUID) -> None:
+            self.value = value
+            self.consumed = False
+
+        def scalar_one(self) -> UUID:
+            if self.consumed:
+                raise ResourceClosedError("This result object is closed.")
+            self.consumed = True
+            return self.value
+
+    class Session:
+        async def execute(self, statement: Any, params: dict[str, Any]) -> Result:
+            sql = str(statement)
+            statements.append((sql, params))
+            result_id = (
+                verification_id
+                if "pns_customer_email_verifications" in sql
+                else outbox_id
+            )
+            return Result(result_id)
+
+    monkeypatch.setattr(customer_service.secrets, "randbelow", lambda _limit: 123456)
+    monkeypatch.setattr(customer_service.secrets, "token_hex", lambda _length: "salt")
+
+    result = asyncio.run(
+        customer_service.enqueue_customer_verification(
+            Session(),  # type: ignore[arg-type]
+            customer_id=UUID("00000000-0000-0000-0000-000000000003"),
+            email="guest@example.com",
+            full_name="Guest",
+            phone="+15551234567",
+        )
+    )
+
+    assert result == (verification_id, outbox_id)
+    verification_params = statements[0][1]
+    outbox_sql, outbox_params = statements[1]
+    assert verification_params["code_hash"] != "123456"
+    assert "RETURNING id" in outbox_sql
+    assert json.loads(outbox_params["payload"])["verificationCode"] == "123456"
 
 
 def test_pay_at_hotel_does_not_select_a_payment_provider() -> None:
@@ -115,6 +171,12 @@ def test_email_sender_reports_missing_resend_configuration(monkeypatch: pytest.M
         )
 
 
+def test_email_address_masking_hides_the_local_part() -> None:
+    assert email_delivery.mask_email_address("guest.name@example.com") == "g***@example.com"
+    assert email_delivery.mask_email_address("g@example.com") == "*@example.com"
+    assert email_delivery.mask_email_address("invalid") == "***"
+
+
 def test_email_sender_delivers_email_through_resend(monkeypatch: pytest.MonkeyPatch) -> None:
     settings = Settings(
         _env_file=None,
@@ -162,7 +224,7 @@ def test_email_sender_delivers_email_through_resend(monkeypatch: pytest.MonkeyPa
 
 
 def test_email_outbox_marks_provider_accepted_message_sent_and_removes_otp(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     statements: list[str] = []
     job = {
@@ -199,6 +261,7 @@ def test_email_outbox_marks_provider_accepted_message_sent_and_removes_otp(
 
     sent: list[str] = []
 
+    caplog.set_level(logging.INFO, logger="pns.tasks.hotel")
     monkeypatch.setattr(hotel_tasks, "get_worker_engine", lambda: Engine())
     monkeypatch.setattr(
         hotel_tasks,
@@ -212,6 +275,10 @@ def test_email_outbox_marks_provider_accepted_message_sent_and_removes_otp(
         "failed": 0,
     }
     assert sent == ["outbox-verification"]
+    assert "provider accepted message; outbox marked sent" in caplog.text
+    assert "recipient=g***@example.com" in caplog.text
+    assert "guest@example.com" not in caplog.text
+    assert "123456" not in caplog.text
     assert any("SET status = 'sent'" in statement for statement in statements)
     assert any("payload - 'verificationCode'" in statement for statement in statements)
     stale_recovery = next(

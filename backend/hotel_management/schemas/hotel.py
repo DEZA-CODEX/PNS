@@ -238,6 +238,10 @@ class CustomerEmailVerificationPayload(StrictPayload):
     code: str = Field(pattern=r"^[0-9]{6}$")
 
 
+class CustomerEmailVerificationResendPayload(StrictPayload):
+    verification_id: UUID
+
+
 class CustomerPatchPayload(StrictPayload):
     full_name: str | None = Field(default=None, min_length=2, max_length=150)
     email: str | None = Field(default=None, min_length=3, max_length=254)

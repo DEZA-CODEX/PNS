@@ -127,11 +127,18 @@ transaction. No payment provider is called. The admin customer views require `cu
 
 Booking verification, confirmation, and hotel notification emails are written to the outbox. The
 Celery maintenance task sends and retries them through Resend. Configure `RESEND_API_KEY`,
-`PNS_RESEND_FROM_EMAIL`, and optionally `PNS_RESEND_FROM_NAME` on the Celery worker. Resend's
-`onboarding@resend.dev` sender is for testing and only allows sending to the account's verified
-recipient; verify your own domain in Resend before sending to guests. `PNS_RESERVATION_EMAIL`
+`PNS_RESEND_FROM_EMAIL`, and optionally `PNS_RESEND_FROM_NAME` on the Celery worker. The sender
+must use a domain verified for sending in Resend; the default is
+`fo@hotelpnsnakshatra.com`. Resend's `onboarding@resend.dev` sender is for testing and only allows
+sending to the account's verified recipient. `PNS_RESERVATION_EMAIL`
 selects the hotel's notification address and defaults to `fo@hotelpnsnakshatra.com`. Without a
 Resend API key, outbox entries remain retryable and no email is reported as sent.
+
+API logs record when a customer registration form is received and when its verification email is
+queued. Celery worker logs record each delivery attempt, failures, and when Resend accepts a
+message; they include request/outbox IDs and a masked recipient address, never submitted form
+details or the OTP. Provider acceptance is not proof of inbox delivery; check the Resend dashboard
+for delivery, bounce, or rejection events.
 
 The room operations area includes a physical-room calendar for reservations, active blocks,
 out-of-service rooms, and housekeeping state. Booking confirmation shows the allocated rooms,

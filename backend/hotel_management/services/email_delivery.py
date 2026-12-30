@@ -8,6 +8,14 @@ import resend
 from app.core.config import get_settings
 
 
+def mask_email_address(email: str) -> str:
+    local, separator, domain = email.partition("@")
+    if not separator or not local or not domain:
+        return "***"
+    visible_local = f"{local[0]}***" if len(local) > 1 else "*"
+    return f"{visible_local}@{domain}"
+
+
 def _display_money(amount: Any, currency: str) -> str:
     try:
         return f"{currency} {float(amount):,.2f}"

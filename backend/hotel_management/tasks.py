@@ -8,7 +8,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.celery_app import celery_app
 from app.services.worker_database import get_worker_engine
-from hotel_management.services.email_delivery import send_hotel_email
+from hotel_management.services.email_delivery import mask_email_address, send_hotel_email
 
 logger = logging.getLogger("pns.tasks.hotel")
 
@@ -168,6 +168,16 @@ def dispatch_hotel_email_outbox(self: Any) -> dict[str, int]:
     sent = 0
     failed = 0
     for job in jobs:
+        masked_recipient = mask_email_address(job["recipient_email"])
+        logger.info(
+            "Hotel email delivery attempt started (task_id=%s, outbox_id=%s, "
+            "email_type=%s, recipient=%s, attempt=%s).",
+            self.request.id,
+            job["id"],
+            job["email_type"],
+            masked_recipient,
+            job["attempts"],
+        )
         try:
             send_hotel_email(
                 outbox_id=str(job["id"]),
@@ -193,10 +203,14 @@ def dispatch_hotel_email_outbox(self: Any) -> dict[str, int]:
                 )
             failed += 1
             logger.warning(
-                "Hotel email delivery failed (task_id=%s, outbox_id=%s, error_type=%s).",
+                "Hotel email delivery failed (task_id=%s, outbox_id=%s, "
+                "email_type=%s, recipient=%s, error_type=%s, retryable=%s).",
                 self.request.id,
                 job["id"],
+                job["email_type"],
+                masked_recipient,
                 type(error).__name__,
+                retryable,
             )
             continue
 
@@ -211,6 +225,14 @@ def dispatch_hotel_email_outbox(self: Any) -> dict[str, int]:
                 """),
                 {"id": job["id"]},
             )
+        logger.info(
+            "Hotel email provider accepted message; outbox marked sent "
+            "(task_id=%s, outbox_id=%s, email_type=%s, recipient=%s).",
+            self.request.id,
+            job["id"],
+            job["email_type"],
+            masked_recipient,
+        )
         sent += 1
 
     result = {"claimed": len(jobs), "sent": sent, "failed": failed}

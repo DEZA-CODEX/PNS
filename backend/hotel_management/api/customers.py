@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import secrets
 from datetime import datetime, timedelta, timezone
+from math import ceil
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -17,6 +19,7 @@ from app.core.rate_limit import extract_client_ip, public_customer_rate_limiter
 from app.repositories.admin_repository import write_audit_event
 from hotel_management.schemas.hotel import (
     CustomerEmailVerificationPayload,
+    CustomerEmailVerificationResendPayload,
     CustomerPatchPayload,
     PublicCustomerPayload,
 )
@@ -25,8 +28,10 @@ from hotel_management.services.customer_service import (
     enqueue_customer_verification,
     hash_customer_token,
 )
+from hotel_management.services.email_delivery import mask_email_address
 
 router = APIRouter(prefix="/hotel", tags=["hotel customers"])
+logger = logging.getLogger("pns.api.hotel_customers")
 Database = Annotated[AsyncSession, Depends(get_db_session)]
 
 
@@ -47,6 +52,13 @@ async def begin_customer_registration(
     payload: PublicCustomerPayload, db: Database, request: Request
 ) -> dict[str, Any]:
     await _rate_limit(request)
+    request_id = _request_id(request)
+    masked_email = mask_email_address(payload.email)
+    logger.info(
+        "Customer registration form received (request_id=%s, recipient=%s).",
+        request_id,
+        masked_email,
+    )
     try:
         identity_key = customer_identity_lock_key(email=payload.email, phone=payload.phone)
         await db.execute(
@@ -113,7 +125,7 @@ async def begin_customer_registration(
             """),
             {"customer_id": customer_id},
         )
-        verification_id = await enqueue_customer_verification(
+        verification_id, outbox_id = await enqueue_customer_verification(
             db,
             customer_id=customer_id,
             email=payload.email,
@@ -121,19 +133,124 @@ async def begin_customer_registration(
             phone=proposed_phone,
         )
         await db.commit()
+        logger.info(
+            "Customer verification email queued (request_id=%s, verification_id=%s, "
+            "outbox_id=%s, recipient=%s).",
+            request_id,
+            verification_id,
+            outbox_id,
+            masked_email,
+        )
         return {
             "success": True,
-            "requestId": _request_id(request),
+            "requestId": request_id,
             "verificationId": str(verification_id),
             "message": "A verification code has been queued for the email address.",
         }
     except HTTPException:
         raise
-    except Exception:
+    except Exception as error:
         await db.rollback()
+        logger.warning(
+            "Customer registration could not queue verification email "
+            "(request_id=%s, recipient=%s, error_type=%s).",
+            request_id,
+            masked_email,
+            type(error).__name__,
+        )
         raise HTTPException(
             status_code=503,
             detail="Customer details could not be saved. Please try again shortly.",
+        ) from None
+
+
+@router.post("/public/customers/resend-email")
+async def resend_customer_verification_email(
+    payload: CustomerEmailVerificationResendPayload, db: Database, request: Request
+) -> dict[str, Any]:
+    await _rate_limit(request)
+    request_id = _request_id(request)
+    try:
+        result = await db.execute(
+            text("""
+                SELECT v.customer_id, v.proposed_full_name, v.proposed_phone, v.created_at,
+                       c.email, c.is_active
+                FROM public.pns_customer_email_verifications v
+                JOIN public.pns_customers c ON c.id = v.customer_id
+                WHERE v.id = :id AND v.consumed_at IS NULL
+                FOR UPDATE OF v, c
+            """),
+            {"id": payload.verification_id},
+        )
+        row = result.mappings().first()
+        if row is None or not row["is_active"]:
+            await db.rollback()
+            raise HTTPException(
+                status_code=422,
+                detail="The verification request is invalid or expired.",
+            )
+
+        retry_after = max(
+            0,
+            ceil(
+                (
+                    row["created_at"]
+                    + timedelta(seconds=60)
+                    - datetime.now(timezone.utc)
+                ).total_seconds()
+            ),
+        )
+        if retry_after > 0:
+            await db.rollback()
+            raise HTTPException(
+                status_code=429,
+                detail=f"Please wait {retry_after} seconds before requesting another code.",
+                headers={"Retry-After": str(retry_after)},
+            )
+
+        await db.execute(
+            text("""
+                UPDATE public.pns_customer_email_verifications
+                SET consumed_at = now()
+                WHERE customer_id = :customer_id AND consumed_at IS NULL
+            """),
+            {"customer_id": row["customer_id"]},
+        )
+        verification_id, outbox_id = await enqueue_customer_verification(
+            db,
+            customer_id=row["customer_id"],
+            email=row["email"],
+            full_name=row["proposed_full_name"],
+            phone=row["proposed_phone"],
+        )
+        await db.commit()
+        logger.info(
+            "Customer verification email resent (request_id=%s, verification_id=%s, "
+            "outbox_id=%s, recipient=%s).",
+            request_id,
+            verification_id,
+            outbox_id,
+            mask_email_address(row["email"]),
+        )
+        return {
+            "success": True,
+            "requestId": request_id,
+            "verificationId": str(verification_id),
+            "message": "A new verification code has been queued for your email address.",
+        }
+    except HTTPException:
+        raise
+    except Exception as error:
+        await db.rollback()
+        logger.warning(
+            "Customer verification email could not be resent "
+            "(request_id=%s, error_type=%s).",
+            request_id,
+            type(error).__name__,
+        )
+        raise HTTPException(
+            status_code=503,
+            detail="A new verification code could not be queued. Please try again shortly.",
         ) from None
 
 

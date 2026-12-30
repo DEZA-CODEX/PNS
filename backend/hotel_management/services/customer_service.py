@@ -31,7 +31,7 @@ async def enqueue_customer_verification(
     email: str,
     full_name: str,
     phone: str,
-) -> UUID:
+) -> tuple[UUID, UUID]:
     code = f"{secrets.randbelow(1_000_000):06d}"
     salt = secrets.token_hex(16)
     result = await db.execute(
@@ -50,12 +50,13 @@ async def enqueue_customer_verification(
         },
     )
     verification_id = result.scalar_one()
-    await db.execute(
+    result = await db.execute(
         text("""
             INSERT INTO public.pns_booking_email_outbox
               (customer_id, recipient_email, email_type, subject, payload)
             VALUES (:customer_id, :email, 'customer_verification',
                     'Verify your email for Hotel PNS Nakshatra', CAST(:payload AS jsonb))
+            RETURNING id
         """),
         {
             "customer_id": customer_id,
@@ -65,7 +66,8 @@ async def enqueue_customer_verification(
             ),
         },
     )
-    return verification_id
+    outbox_id = result.scalar_one()
+    return verification_id, outbox_id
 
 
 async def find_or_create_customer(

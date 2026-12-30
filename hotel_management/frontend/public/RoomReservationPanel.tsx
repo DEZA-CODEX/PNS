@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { apiFetch } from "@/lib/api-client";
 import { useDialogAccessibility } from "@/hooks/useDialogAccessibility";
 import type { BookingDetails } from "@/home/components/Booking/BookingWidget";
@@ -46,6 +46,7 @@ type NoticeResponse = {
   guests?: { adults: number; children: number };
   mealPlan?: string;
   verificationId?: string;
+  message?: string;
   customerId?: string;
   customerAccessToken?: string;
 };
@@ -138,6 +139,9 @@ export function RoomReservationPanel({
   const [consentGiven, setConsentGiven] = useState(false);
   const [verificationId, setVerificationId] = useState<string | null>(null);
   const [verificationCode, setVerificationCode] = useState("");
+  const [verificationNotice, setVerificationNotice] = useState<string | null>(null);
+  const [resendCountdown, setResendCountdown] = useState(0);
+  const [resending, setResending] = useState(false);
   const [customerId, setCustomerId] = useState<string | null>(null);
   const [customerAccessToken, setCustomerAccessToken] = useState<string | null>(null);
   const [availabilityResult, setAvailabilityResult] = useState<{
@@ -149,6 +153,15 @@ export function RoomReservationPanel({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const idempotencyKey = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (resendCountdown <= 0) return;
+    const timer = window.setTimeout(
+      () => setResendCountdown((current) => Math.max(0, current - 1)),
+      1000,
+    );
+    return () => window.clearTimeout(timer);
+  }, [resendCountdown]);
 
   const todayIso = formatLocalIsoDate(new Date());
   const minCheckOutIso = checkIn ? addDaysToIsoDate(checkIn, 1) : addDaysToIsoDate(todayIso, 1);
@@ -267,9 +280,40 @@ export function RoomReservationPanel({
       });
       const result = await responseBody(response);
       setVerificationId(result.verificationId ?? null);
+      setVerificationNotice(
+        `${result.message ?? "A six-digit code has been queued."} Check your inbox and spam folder; it expires in 10 minutes.`,
+      );
+      setResendCountdown(60);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Verification could not be started.");
     } finally {
+      setBusy(false);
+    }
+  }
+
+  async function resendCustomerEmailCode() {
+    if (!verificationId || resendCountdown > 0) return;
+    setBusy(true);
+    setResending(true);
+    setError(null);
+    setVerificationNotice(null);
+    try {
+      const response = await apiFetch("/hotel/public/customers/resend-email", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ verification_id: verificationId }),
+      });
+      const result = await responseBody(response);
+      setVerificationId(result.verificationId ?? verificationId);
+      setVerificationCode("");
+      setVerificationNotice(
+        `${result.message ?? "A new code has been queued."} Check your inbox and spam folder; the previous code is no longer valid.`,
+      );
+      setResendCountdown(60);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "A new code could not be requested.");
+    } finally {
+      setResending(false);
       setBusy(false);
     }
   }
@@ -279,6 +323,7 @@ export function RoomReservationPanel({
     if (!verificationId) return;
     setBusy(true);
     setError(null);
+    setVerificationNotice(null);
     try {
       const response = await apiFetch("/hotel/public/customers/verify-email", {
         method: "POST",
@@ -445,7 +490,8 @@ export function RoomReservationPanel({
                 <div>
                   <h3 className="text-lg font-semibold">Verify your email</h3>
                   <p className="mt-1 text-sm text-white/70">
-                    Enter the six digit code sent to {email}.
+                    Enter the six digit code queued for {email}. Check your spam or junk folder if
+                    it is missing.
                   </p>
                 </div>
                 <label className="block text-sm">
@@ -472,12 +518,32 @@ export function RoomReservationPanel({
                     {error}
                   </p>
                 ) : null}
+                {verificationNotice ? (
+                  <p
+                    role="status"
+                    className="rounded-lg border border-emerald-300/40 px-4 py-3 text-sm text-emerald-100"
+                  >
+                    {verificationNotice}
+                  </p>
+                ) : null}
                 <button
                   type="submit"
                   disabled={busy || verificationCode.length !== 6}
                   className="rounded-lg bg-[#cda95c] px-5 py-3 text-sm font-semibold text-[#051838] disabled:opacity-50"
                 >
                   {busy ? "Verifying..." : "Verify email and continue"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void resendCustomerEmailCode()}
+                  disabled={busy || resendCountdown > 0}
+                  className="ml-3 rounded-lg border border-white/30 px-5 py-3 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {resending
+                    ? "Sending..."
+                    : resendCountdown > 0
+                      ? `Resend code in ${resendCountdown}s`
+                      : "Resend code"}
                 </button>
               </form>
             ) : (

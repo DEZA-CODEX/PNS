@@ -109,7 +109,7 @@ class Settings(BaseSettings):
     )
     resend_api_key: str | None = Field(default=None, validation_alias="RESEND_API_KEY")
     resend_from_email: str = Field(
-        default="onboarding@resend.dev", validation_alias="PNS_RESEND_FROM_EMAIL"
+        default="fo@hotelpnsnakshatra.com", validation_alias="PNS_RESEND_FROM_EMAIL"
     )
     resend_from_name: str = Field(
         default="Hotel PNS Nakshatra", validation_alias="PNS_RESEND_FROM_NAME"
