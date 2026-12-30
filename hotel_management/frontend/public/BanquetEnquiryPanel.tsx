@@ -107,13 +107,13 @@ export function BanquetEnquiryPanel({
   const defaultHallObj = halls.find((hall) => hall.id === initialHallId) ?? halls[0];
   const defaultHall = defaultHallObj?.id ?? "";
   const [hallId, setHallId] = useState(defaultHall);
-  const [ratePlanId, setRatePlanId] = useState("");
   const [startAt, setStartAt] = useState("");
   const [endAt, setEndAt] = useState("");
   const [guests, setGuests] = useState(Math.max(1, defaultHallObj?.min_guests ?? 1));
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
+  const [consentGiven, setConsentGiven] = useState(false);
   const [services, setServices] = useState("");
   const [notes, setNotes] = useState("");
   const [quote, setQuote] = useState<Quote | null>(null);
@@ -125,8 +125,7 @@ export function BanquetEnquiryPanel({
   const activeHallId = halls.some((item) => item.id === hallId) ? hallId : defaultHall;
   const hall = halls.find((item) => item.id === activeHallId);
   const ratePlans = hall?.rate_plans ?? [];
-  const activeRatePlan = ratePlans.find((plan) => plan.id === ratePlanId) ?? ratePlans[0];
-  const availablePackages = hall?.packages ?? [];
+  const activeRatePlan = ratePlans[0];
 
   const eventChanged = () => {
     idempotencyKey.current = null;
@@ -152,7 +151,7 @@ export function BanquetEnquiryPanel({
   async function calculateQuote(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!hall || !activeRatePlan || !startAt || !endAt) {
-      setError("Choose a hall, rate, and event start and end times.");
+      setError("Choose a hall and valid event start and end times.");
       return;
     }
     if (new Date(endAt).getTime() <= new Date(startAt).getTime()) {
@@ -188,6 +187,7 @@ export function BanquetEnquiryPanel({
             full_name: fullName,
             email: email || null,
             phone,
+            consent_given: consentGiven,
             hall_id: hall.id,
             rate_plan_id: activeRatePlan.id,
             package_id: selectedPackage,
@@ -225,6 +225,10 @@ export function BanquetEnquiryPanel({
       setError("Please enter a valid phone number.");
       return;
     }
+    if (!consentGiven) {
+      setError("Consent is required to submit this enquiry.");
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
@@ -240,6 +244,7 @@ export function BanquetEnquiryPanel({
             full_name: trimmedName,
             email: trimmedEmail || null,
             phone: trimmedPhone,
+            consent_given: true,
             hall_id: hall.id,
             rate_plan_id: activeRatePlan.id,
             package_id: activeRatePlan.packageId || null,
@@ -331,14 +336,10 @@ export function BanquetEnquiryPanel({
                     eventChanged();
                     const nextId = event.target.value;
                     setHallId(nextId);
-                    setRatePlanId("");
                     const nextHall = halls.find((item) => item.id === nextId);
                     if (nextHall) {
                       setGuests((current) =>
-                        Math.min(
-                          nextHall.max_guests,
-                          Math.max(nextHall.min_guests, current),
-                        ),
+                        Math.min(nextHall.max_guests, Math.max(nextHall.min_guests, current)),
                       );
                     }
                   }}
@@ -351,30 +352,6 @@ export function BanquetEnquiryPanel({
                   ))}
                 </select>
               </label>
-              <label className="text-sm">
-                Rate / package
-                <select
-                  required
-                  value={activeRatePlan?.id ?? ""}
-                  onChange={(event) => {
-                    eventChanged();
-                    setRatePlanId(event.target.value);
-                  }}
-                  className={fieldClass}
-                >
-                  {ratePlans.map((plan) => (
-                    <option key={plan.id} value={plan.id}>
-                      {plan.name} · {formatBanquetRateLabel(plan)}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              {availablePackages.length ? (
-                <p className="self-end pb-2 text-sm text-white/70">
-                  {availablePackages.find((item) => item.id === activeRatePlan?.packageId)?.name ??
-                    "Choose a package-linked rate to include a package."}
-                </p>
-              ) : null}
               <label className="text-sm">
                 Expected guests
                 <input
@@ -522,6 +499,19 @@ export function BanquetEnquiryPanel({
                 </dl>
               </section>
             ) : null}
+            <label className="flex items-start gap-3 text-sm text-white/80">
+              <input
+                required
+                type="checkbox"
+                checked={consentGiven}
+                onChange={(event) => setConsentGiven(event.target.checked)}
+                className="mt-1 accent-[#cda95c]"
+              />
+              <span>
+                I consent to PNS Hotel Nakshatra collecting and processing these details to respond
+                to my event enquiry.
+              </span>
+            </label>
             {error ? (
               <p
                 role="alert"

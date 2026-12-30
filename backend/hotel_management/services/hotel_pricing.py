@@ -48,6 +48,16 @@ def apply_daily_adjustment(base: Decimal, rate: dict[str, Any] | None) -> Decima
     return base
 
 
+# Confirm these with your accountant before setting any plan to "gst_slab".
+GST_SLAB_LIMIT = Decimal("7500")
+GST_LOW_PERCENT = Decimal("5")
+GST_HIGH_PERCENT = Decimal("18")
+
+
+def _split(total: int, parts: int) -> list[int]:
+    return [total // parts + (1 if i < total % parts else 0) for i in range(parts)]
+
+
 def calculate_room_quote(
     *,
     rate_plan: dict[str, Any],
@@ -86,7 +96,7 @@ def calculate_room_quote(
             }
         )
 
-    base_adults_per_room = int(rate_plan.get("base_adults") or 2)
+    base_adults_per_room = int(rate_plan.get("base_adults", 2))
     extra_adults = max(adults - (base_adults_per_room * room_count), 0)
     adult_total = money(Decimal(rate_plan.get("extra_adult_price") or 0) * extra_adults * nights)
     child_total = money(Decimal(rate_plan.get("extra_child_price") or 0) * children * nights)
@@ -97,8 +107,33 @@ def calculate_room_quote(
         else ZERO
     )
     subtotal = money(room_subtotal + adult_total + child_total + food_total)
-    tax_percent = Decimal(rate_plan.get("tax_percent") or 0)
-    tax = money(subtotal * tax_percent / Decimal("100"))
+    tax_percent: Decimal | None = Decimal(rate_plan.get("tax_percent") or 0)
+    if rate_plan.get("tax_mode") == "gst_slab":
+        # Guests are spread evenly, because the request only carries totals.
+        with_food = food_per_person if meal_plan != "room_only" else ZERO
+        extra_adult_price = Decimal(rate_plan.get("extra_adult_price") or 0)
+        extra_child_price = Decimal(rate_plan.get("extra_child_price") or 0)
+        shares = list(zip(
+            _split(extra_adults, room_count),
+            _split(adults, room_count),
+            _split(children, room_count),
+        ))
+        tax = ZERO
+        percents = set()
+        for night in nightly:
+            for extras, room_adults, room_children in shares:
+                value = money(
+                    night["unitPrice"]
+                    + extra_adult_price * extras
+                    + extra_child_price * room_children
+                    + with_food * (room_adults + room_children)
+                )
+                percent = GST_LOW_PERCENT if value <= GST_SLAB_LIMIT else GST_HIGH_PERCENT
+                percents.add(percent)
+                tax += money(value * percent / Decimal("100"))
+        tax_percent = percents.pop() if len(percents) == 1 else None
+    else:
+        tax = money(subtotal * tax_percent / Decimal("100"))
     total = money(subtotal + tax)
     if total > MAX_MONEY_TOTAL:
         raise ValueError("Calculated reservation total exceeds supported limits.")

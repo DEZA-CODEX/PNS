@@ -157,7 +157,7 @@ export function AboutUs() {
             />
           </div>
           <div className="about-hero-shade" />
-          <div className="about-hero-copy">
+          <div className="about-hero-copy" data-pns-motion="hero">
             <p className="eyebrow text-gold">Premier luxury in Vellore</p>
             <h1 className="mt-5 max-w-3xl font-display text-[clamp(4rem,11vw,10rem)] leading-[0.82] tracking-[-0.03em] text-white">
               About the <i className="text-gold">hotel.</i>
@@ -183,12 +183,15 @@ export function AboutUs() {
         <section className="about-section about-story" id="welcome">
           <div className="about-story-grid about-story-intro">
             <div>
-              <h2 className="about-title about-story-title">
+              <h2 data-pns-motion="heading" className="about-title about-story-title">
                 <span>A considered stay,</span>
                 <i>made personal.</i>
               </h2>
             </div>
-            <div className="about-story-copy space-y-5 text-lg text-muted-foreground">
+            <div
+              data-pns-motion="copy"
+              className="about-story-copy space-y-5 text-lg text-muted-foreground"
+            >
               <p>
                 Hotel PNS Nakshatra is a contemporary 3-star luxury hotel situated in the vibrant
                 city of Vellore. Established with a vision to provide an unparalleled hotel
@@ -203,7 +206,7 @@ export function AboutUs() {
               </p>
             </div>
           </div>
-          <div className="about-image-strip">
+          <div className="about-image-strip" data-pns-motion="image">
             <img
               src={heroHotelImage.src}
               alt="Hotel PNS Nakshatra illuminated facade"
@@ -224,9 +227,9 @@ export function AboutUs() {
               alt="Vajra Premium Room at Hotel PNS Nakshatra"
               loading="lazy"
             />
-            <div className="about-feature-copy">
+            <div className="about-feature-copy" data-pns-motion="copy">
               <p className="eyebrow text-gold">Vajra Premium Rooms</p>
-              <h2 className="about-title about-comfort-title mt-8">
+              <h2 data-pns-motion="heading" className="about-title about-comfort-title mt-8">
                 Naturally comfortable
                 <br />
                 <i>private spaces.</i>
@@ -248,7 +251,7 @@ export function AboutUs() {
         </section>
         <section className="about-section about-accommodation">
           <div className="about-story-grid">
-            <h2 className="about-title about-accommodation-heading">
+            <h2 data-pns-motion="heading" className="about-title about-accommodation-heading">
               Elegant accommodations
               <br />
               <i>for every traveler.</i>
@@ -259,7 +262,7 @@ export function AboutUs() {
                 and suites designed to meet the needs of every traveler. Each room is thoughtfully
                 furnished with modern amenities and exudes a sense of comfort and elegance.
               </p>
-              <div className="about-room-images mt-8">
+              <div className="about-room-images mt-8" data-pns-motion="image">
                 <img src={roomSuite.src} alt="Nakshatra Suite living space" loading="lazy" />
                 <img src={roomPremier.src} alt="Premium room details" loading="lazy" />
               </div>
@@ -274,7 +277,7 @@ export function AboutUs() {
           </div>
         </section>
         <section className="about-section about-dark dark-surface" id="facilities">
-          <h2 className="about-title text-gold">
+          <h2 data-pns-motion="heading" className="about-title text-gold">
             <span style={{ color: "#FFFFFF" }}>Spaces with a</span>
             <br />
             <i className="text-gold">sense of occasion.</i>
@@ -286,7 +289,7 @@ export function AboutUs() {
               const managedDiningUrl = isDiningFacility ? aboutDiningImage(name) : undefined;
               const facilityImageSrc = managedDiningUrl ?? image;
               return (
-                <article className="facility-item" key={name}>
+                <article data-pns-motion="card" className="facility-item" key={name}>
                   <img
                     src={facilityImageSrc}
                     alt={`${name} — ${detail} at Hotel PNS Nakshatra`}
@@ -318,12 +321,12 @@ export function AboutUs() {
         </section>
         <section className="about-section about-amenities">
           <div className="about-story-grid">
-            <h2 className="about-title about-amenities-heading">
+            <h2 data-pns-motion="heading" className="about-title about-amenities-heading">
               Everything in its
               <br />
               <i>right place.</i>
             </h2>
-            <div className="amenities-grid">
+            <div className="amenities-grid" data-pns-motion="copy">
               {amenities.map(([label, Icon]) => (
                 <div className="amenity-item" key={label}>
                   <Icon size={18} strokeWidth={1.4} />
@@ -334,7 +337,7 @@ export function AboutUs() {
           </div>
         </section>
         <section className="about-section about-services about-dark dark-surface">
-          <h2 className="about-title text-cream">
+          <h2 data-pns-motion="heading" className="about-title text-cream">
             <span style={{ color: "#FFFFFF" }}>Care that arrives</span>
             <br />
             <i className="text-gold">before you ask.</i>
@@ -345,7 +348,7 @@ export function AboutUs() {
           </p>
           <div className="services-grid">
             {services.map(([name, detail]) => (
-              <article key={name}>
+              <article data-pns-motion="card" key={name}>
                 <p className="eyebrow text-gold">{name}</p>
                 <p className="mt-3 text-sm leading-relaxed text-[var(--color-ivory)]">{detail}</p>
               </article>
@@ -355,7 +358,7 @@ export function AboutUs() {
         <section className="about-section about-vellore">
           <div className="about-story-grid">
             <div>
-              <h2 className="about-title about-nearby-title">
+              <h2 data-pns-motion="heading" className="about-title about-nearby-title">
                 Discover the places
                 <br />
                 <i>around PNS Nakshatra.</i>
@@ -368,7 +371,7 @@ export function AboutUs() {
             </div>
             <div className="attraction-grid">
               {attractions.map(([name, detail, image]) => (
-                <article className="attraction-item" key={name}>
+                <article data-pns-motion="card" className="attraction-item" key={name}>
                   <img src={image} alt="" aria-hidden="true" loading="lazy" />
                   <div>
                     <p className="eyebrow text-gold">{name}</p>
@@ -382,7 +385,7 @@ export function AboutUs() {
         <section className="about-section about-nearby">
           <div className="nearby-layout">
             <div>
-              <h2 className="about-title">
+              <h2 data-pns-motion="heading" className="about-title">
                 Close to the
                 <br />
                 <i>city&apos;s pulse.</i>
@@ -392,7 +395,7 @@ export function AboutUs() {
                 <span>PNS NAKSHATRA</span>
               </div>
             </div>
-            <div className="nearby-list">
+            <div className="nearby-list" data-pns-motion="copy">
               {nearby.map(([place, distance]) => (
                 <div key={place}>
                   <span>{place}</span>

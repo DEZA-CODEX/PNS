@@ -20,6 +20,8 @@ ADMIN_PERMISSIONS = (
     "rooms.images.manage",
     "rooms.reservations.read",
     "rooms.reservations.manage",
+    "customers.read",
+    "customers.manage",
     "banquet.read",
     "banquet.create",
     "banquet.update",

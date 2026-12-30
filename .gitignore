@@ -36,6 +36,7 @@ out
 .vercel
 /.txt
 backend/.txt
+
 .railway/node_modules/
 
 

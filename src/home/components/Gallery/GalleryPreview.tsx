@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import { ArrowUpRight } from "lucide-react";
+import { apiResourceUrl } from "@/lib/api-client";
 import { useRoomImages } from "@/hooks/useRoomImages";
 import { useDiningImages } from "@/hooks/useDiningImages";
 import { DINING_TYPE_LABELS, ROOM_TYPE_LABELS } from "@/types/roomImages";
@@ -66,7 +67,7 @@ function VajraRoomCarousel({ images }: { images: RoomImage[] }) {
       {availableImages.map((image, index) => (
         <img
           key={image.id}
-          src={image.url}
+          src={apiResourceUrl(image.url)}
           alt={index === currentIndex ? image.altText : ""}
           aria-hidden={index !== currentIndex}
           width="1200"
@@ -222,7 +223,7 @@ export function GalleryPreview() {
                   <VajraRoomCarousel images={item.images} />
                 ) : (
                   <img
-                    src={item.src}
+                    src={apiResourceUrl(item.src)}
                     alt={item.label}
                     loading="lazy"
                     width="1200"

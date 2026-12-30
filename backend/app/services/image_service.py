@@ -328,7 +328,7 @@ async def add_uploaded_image(
         storage_path,
     )
     resolved_url = await upload_object(storage_path, processed_data)
-    public_url = resolved_url if get_settings().supabase_storage_public else ""
+    public_url = resolved_url
     try:
         row = await save_managed_image(
             db,
@@ -410,7 +410,7 @@ async def delete_managed_image(
             if await get_object(storage_path) is not None:
                 raise ImageManagementError(
                     "storage_delete_unverified",
-                    "The Supabase Storage object still exists after deletion was requested.",
+                    "The local image file still exists after deletion was requested.",
                     502,
                 )
         try:
@@ -429,7 +429,7 @@ async def delete_managed_image(
         except SQLAlchemyError as error:
             await db.rollback()
             logger.exception(
-                "Image mapping deletion failed after Storage cleanup (collection=%s, category=%s, image_id=%s).",
+                "Image mapping deletion failed after local file cleanup (collection=%s, category=%s, image_id=%s).",
                 collection,
                 category,
                 image_id,

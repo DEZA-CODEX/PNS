@@ -1,0 +1,31 @@
+.header > header {
+  background: rgba(5, 24, 56, 0.94);
+  border-bottom: 1px solid rgba(207, 140, 85, 0.35);
+}
+.header > header > nav > ul > li > div > a {
+  color: #f3f8fa;
+  text-decoration-color: #cf8c55;
+}
+.header > header > nav > ul > li > div > a:hover,
+.header > header > nav > ul > li > div > a:focus-visible {
+  color: #f6e2b4;
+}
+.header > header > nav button[aria-label="Menu"] span {
+  background: #f3f8fa;
+}
+.header > header > nav > div:last-child > button:first-child {
+  border: 1px solid #cf8c55;
+  color: #f3f8fa;
+  background: transparent;
+}
+.header > header > nav > div:last-child > button:first-child:hover {
+  background: #0d2347;
+}
+.darkSection {
+  --background: #051838;
+  --cream: #f3f8fa;
+  --ink: #f3f8fa;
+  --muted-foreground: #d1dde1;
+  --border: rgba(207, 140, 85, 0.3);
+  color: #f3f8fa;
+}

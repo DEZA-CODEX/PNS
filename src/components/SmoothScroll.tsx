@@ -40,10 +40,16 @@ export function smoothScrollTo(target: string | number | HTMLElement, offset = 0
   } else if (typeof target === "string") {
     const element = document.querySelector<HTMLElement>(target);
     if (element) {
-      window.scrollTo({ top: element.offsetTop + offset, behavior: "auto" });
+      window.scrollTo({
+        top: element.getBoundingClientRect().top + window.scrollY + offset,
+        behavior: "auto",
+      });
     }
   } else {
-    window.scrollTo({ top: target.offsetTop + offset, behavior: "auto" });
+    window.scrollTo({
+      top: target.getBoundingClientRect().top + window.scrollY + offset,
+      behavior: "auto",
+    });
   }
 }
 
@@ -59,10 +65,14 @@ export function SmoothScroll() {
     gsap.registerPlugin(ScrollTrigger);
 
     const lenis = new Lenis({
-      lerp: 0.09,
+      lerp: pathname === "/gallery" ? 0.09 : 0.075,
       smoothWheel: true,
       wheelMultiplier: 0.95,
-      touchMultiplier: 1.4,
+      touchMultiplier: pathname === "/gallery" ? 1.4 : 1,
+      syncTouch: false,
+      allowNestedScroll: pathname !== "/gallery",
+      stopInertiaOnNavigate: pathname !== "/gallery",
+      respectReducedMotion: true,
       autoRaf: false,
     });
 
@@ -80,6 +90,16 @@ export function SmoothScroll() {
     gsap.ticker.lagSmoothing(0);
 
     const handleAnchorClick = (event: MouseEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.button !== 0 ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.shiftKey ||
+        event.altKey ||
+        pauseCount > 0
+      )
+        return;
       const target = event.target;
       if (!(target instanceof Element)) return;
       const anchor = target.closest<HTMLAnchorElement>('a[href^="#"]');
@@ -91,7 +111,12 @@ export function SmoothScroll() {
         lenis.scrollTo(0, { duration: 1.1 });
         return;
       }
-      const destination = document.querySelector<HTMLElement>(hash);
+      let destination: HTMLElement | null = null;
+      try {
+        destination = document.getElementById(decodeURIComponent(hash.slice(1)));
+      } catch {
+        return;
+      }
       if (destination) {
         event.preventDefault();
         lenis.scrollTo(destination, { offset: -80, duration: 1.1 });

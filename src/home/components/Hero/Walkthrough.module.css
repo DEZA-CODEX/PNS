@@ -1,0 +1,363 @@
+.journey {
+  --walkthrough-bg: #051838;
+  --walkthrough-gold: #cf8c55;
+  --walkthrough-paper: #f3f8fa;
+  --walkthrough-soft: #f3f8fa;
+  height: 280svh;
+  background: var(--walkthrough-bg);
+  color: var(--walkthrough-paper);
+}
+.stage {
+  position: sticky;
+  top: 0;
+  z-index: 0;
+  isolation: isolate;
+  height: 100svh;
+  overflow: hidden;
+  background: #051838;
+}
+.visual {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  perspective: 1050px;
+  overflow: hidden;
+}
+.film {
+  position: absolute;
+  inset: 0;
+  transform: scale(1.06);
+  transform-origin: 58% 52%;
+  transform-style: preserve-3d;
+  will-change: transform, opacity;
+}
+.filmImage {
+  object-fit: cover;
+}
+.visual::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    linear-gradient(
+      90deg,
+      rgba(5, 24, 56, 0.95) 0%,
+      rgba(5, 24, 56, 0.85) 23%,
+      rgba(5, 24, 56, 0.46) 47%,
+      rgba(5, 24, 56, 0.03) 79%
+    ),
+    linear-gradient(0deg, rgba(5, 24, 56, 0.88) 0%, transparent 29%);
+}
+.copy {
+  position: absolute;
+  left: 5.5%;
+  top: 30%;
+  max-width: 46%;
+  z-index: 2;
+}
+.counter {
+  display: block;
+  margin: 0 0 14px;
+  font-size: 11px;
+  color: var(--walkthrough-gold);
+  letter-spacing: 0.2em;
+  font-variant-numeric: tabular-nums;
+  font-weight: 550;
+}
+.heading {
+  font-family: var(--font-cormorant), Georgia, serif;
+  color: var(--walkthrough-paper);
+  font-weight: 500;
+  letter-spacing: -0.035em;
+  line-height: 0.94;
+  font-size: clamp(48px, 6.2vw, 92px);
+  margin: 0 0 23px;
+  text-wrap: balance;
+}
+.copy .description {
+  max-width: 37ch;
+  color: var(--walkthrough-soft);
+  font-size: 15px;
+  line-height: 1.65;
+  margin: 0 0 28px;
+}
+.actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 15px 24px;
+}
+.primary {
+  display: inline-flex;
+  gap: 24px;
+  align-items: center;
+  padding: 16px 23px;
+  background: var(--walkthrough-gold);
+  color: #051838;
+  font-size: 13px;
+  font-weight: 650;
+  cursor: pointer;
+  border: 0;
+}
+.primary:hover {
+  background: #f6e2b4;
+}
+.textButton {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--walkthrough-paper);
+  text-underline-offset: 4px;
+  text-decoration: underline;
+  background: none;
+  border: 0;
+}
+.primary:focus-visible,
+.textButton:focus-visible,
+.steps button:focus-visible {
+  outline: 2px solid var(--walkthrough-gold);
+  outline-offset: 5px;
+}
+.steps {
+  position: absolute;
+  left: 5.5%;
+  bottom: 10%;
+  display: flex;
+  gap: 20px;
+  z-index: 3;
+}
+.steps button {
+  color: var(--walkthrough-soft);
+  font-size: 12px;
+  background: none;
+  border: 0;
+  border-bottom: 1px solid #f3f8fa3d;
+  padding: 10px 6px 10px 0;
+  cursor: pointer;
+}
+.steps button span {
+  font-size: 10px;
+  color: var(--walkthrough-gold);
+  margin-right: 5px;
+  font-weight: 600;
+}
+.steps button[aria-current="step"] {
+  border-bottom: 2px solid var(--walkthrough-gold);
+  color: white;
+}
+.bottom {
+  position: absolute;
+  bottom: 23px;
+  left: 5.5%;
+  right: 8%;
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--walkthrough-soft);
+}
+.bottom span:first-child {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.bottom svg {
+  color: var(--walkthrough-gold);
+}
+.booking {
+  background: var(--background);
+  scroll-margin-top: 100px;
+}
+@media (max-width: 800px) {
+  .visual {
+    perspective: 1200px;
+  }
+  .visual::after {
+    background: linear-gradient(
+      0deg,
+      rgba(5, 24, 56, 0.98) 0%,
+      rgba(5, 24, 56, 0.89) 30%,
+      rgba(5, 24, 56, 0.48) 57%,
+      rgba(5, 24, 56, 0.03) 83%
+    );
+  }
+  .film {
+    transform-origin: 60% 32%;
+  }
+  .copy {
+    left: 5%;
+    right: 5%;
+    top: auto;
+    bottom: 22%;
+    max-width: 100%;
+  }
+  .heading {
+    font-size: clamp(38px, 10vw, 60px);
+    margin-bottom: 11px;
+  }
+  .copy .description {
+    font-size: 13px;
+    max-width: 41ch;
+    margin: 0 0 13px;
+  }
+  .counter {
+    margin-bottom: 8px;
+  }
+  .actions {
+    gap: 12px 16px;
+  }
+  .primary {
+    padding: 11px 15px;
+    gap: 12px;
+    font-size: 12px;
+  }
+  .steps {
+    left: 5%;
+    bottom: 11%;
+    gap: 18px;
+  }
+  .steps button {
+    font-size: 11px;
+  }
+  .bottom {
+    left: 5%;
+    right: 5%;
+    bottom: 12px;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 8px;
+  }
+}
+@media (max-height: 650px) {
+  .copy {
+    top: 27%;
+    bottom: auto;
+  }
+  .heading {
+    font-size: clamp(35px, 5.3vw, 64px);
+    margin-bottom: 10px;
+  }
+  .copy .description {
+    margin-bottom: 12px;
+    font-size: 12px;
+  }
+  .steps {
+    bottom: 8%;
+  }
+  .bottom {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .film {
+    will-change: auto;
+  }
+}
+
+@media (max-width: 800px) {
+  .visual {
+    inset: 70px 0 auto;
+    height: clamp(255px, 40svh, 360px);
+    perspective: 1200px;
+  }
+  .visual::after {
+    background: linear-gradient(0deg, #051838 0%, rgba(5, 24, 56, 0.38) 21%, transparent 65%);
+  }
+  .filmImage {
+    object-position: 67% 50% !important;
+  }
+}
+
+/* Centered photographic hero and first-screen booking strip. */
+.heroWrap {
+  position: relative;
+}
+@media (min-width: 1024px) {
+  .visual::after {
+    background:
+      linear-gradient(0deg, rgba(5, 24, 56, 0.89), transparent 29%),
+      linear-gradient(
+        180deg,
+        rgba(5, 24, 56, 0.44),
+        rgba(5, 24, 56, 0.36) 70%,
+        rgba(5, 24, 56, 0.1)
+      ),
+      radial-gradient(ellipse at center, rgba(5, 24, 56, 0.7) 0%, rgba(5, 24, 56, 0.13) 67%);
+  }
+  .copy {
+    left: 50%;
+    top: 26%;
+    width: min(76%, 940px);
+    max-width: none;
+    transform: translateX(-50%);
+    text-align: center;
+  }
+  .heading {
+    font-size: clamp(56px, 6.2vw, 96px);
+    margin-bottom: 20px;
+  }
+  .copy .description {
+    max-width: 62ch;
+    margin: 0 auto 24px;
+    font-size: 16px;
+  }
+  .actions {
+    justify-content: center;
+  }
+  .steps {
+    left: 50%;
+    transform: translateX(-50%);
+    bottom: 11%;
+    white-space: nowrap;
+    gap: 36px;
+  }
+  .stage[data-stage="0"] .steps {
+    bottom: 151px;
+  }
+  .booking {
+    position: absolute;
+    top: calc(100svh - 133px);
+    left: 0;
+    right: 0;
+    z-index: 20;
+    background: transparent;
+    padding: 0;
+  }
+  .booking > div {
+    padding-top: 0;
+    padding-bottom: 0;
+  }
+  .booking :global(.booking-bar) {
+    background: #f3f8fa;
+    border: 1px solid #cf8c55;
+    border-radius: 2px;
+    box-shadow: 0 10px 35px rgba(5, 24, 56, 0.28);
+  }
+  .bottom {
+    bottom: 13px;
+  }
+}
+@media (min-width: 1024px) and (max-height: 720px) {
+  .copy {
+    top: 20%;
+  }
+  .heading {
+    font-size: clamp(45px, 5vw, 68px);
+    margin-bottom: 12px;
+  }
+  .copy .description {
+    font-size: 14px;
+    margin-bottom: 14px;
+  }
+  .primary {
+    padding: 11px 18px;
+  }
+  .stage[data-stage="0"] .steps {
+    bottom: 132px;
+  }
+  .booking {
+    top: calc(100svh - 122px);
+  }
+}

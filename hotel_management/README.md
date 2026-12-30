@@ -5,7 +5,7 @@
 - **Frontend:** Next.js 16 App Router and React, using the existing PNS design system and `apiFetch` client.
 - **Backend:** FastAPI with the existing async SQLAlchemy database session, admin session authentication, RBAC dependencies, and audit logger.
 - **Database:** PostgreSQL/Supabase schema expressed by the migrations under `supabase/migrations/`.
-- **Image storage:** Existing server-side Supabase Storage helpers and image processing service.
+- **Image storage:** Local backend image directory and image processing service.
 - **Background jobs:** Existing Redis/Celery application and maintenance queue.
 
 Hotel frontend code is centralized here where framework boundaries allow it. Backend modules live under `backend/hotel_management/`; Next.js route adapters, shared admin dashboard code, FastAPI router registration, Celery configuration, Supabase migration discovery, and shared backend tests remain in their framework-required locations.
@@ -18,10 +18,15 @@ backend/
     api/
       hotel.py
       hotel_admin_catalog.py
+      customers.py
     schemas/
       hotel.py
       hotel_admin.py
+    services/
+      customer_service.py
+      email_delivery.py
     tasks.py
+    payments/
 hotel_management/
   frontend/
     admin/
@@ -71,13 +76,14 @@ The routes are registered under `/api/v1/hotel/`. OpenAPI inspection confirmed t
 
 | Area | Endpoint group | Operations |
 |---|---|---|
-| Public rooms | `/public/rooms`, `/public/room-availability`, `/public/room-quote`, `/public/room-reservations` | GET catalogue/availability; POST quote/reservation |
+| Public rooms | `/public/rooms`, `/public/room-availability`, `/public/room-quote`, `/public/room-reservations`, `/public/bookings` | GET catalogue/availability; POST quote/reservation/booking |
+| Customer profiles | `/public/customers`, `/public/customers/verify-email`, `/admin/customers`, `/admin/customers/{id}/bookings`, `/admin/customers/{id}/consents` | POST registration/email verification; GET admin customer data/history/consents; PATCH customer |
 | Public banquet | `/public/banquets`, `/public/banquet-availability`, `/public/banquet-quote`, `/public/banquet-enquiries` | GET catalogue/availability; POST quote/enquiry |
 | Room admin | `/admin/overview`, `/admin/room-types`, `/admin/physical-rooms` | GET/POST, PATCH, archive |
 | Room operations | `/admin/room-specifications`, `/admin/room-types/{id}/specifications`, `/admin/room-rate-plans`, `/admin/room-rate-plans/{id}/daily-rates` | GET/POST/PATCH/PUT/DELETE/archive as applicable |
 | Room scheduling | `/admin/room-reservations`, `/admin/room-blocks` | GET/PATCH, GET/POST, cancel blocks |
 | Room media | `/admin/room-types/{id}/images`, `/upload`, `/url`, `/admin/room-images/{id}` | GET/POST/PATCH/DELETE |
-| Banquet admin | `/admin/banquet-halls`, `/admin/banquet-specifications`, `/admin/banquet-halls/{id}/specifications` | GET/POST/PATCH/PUT/archive |
+| Banquet admin | `/admin/banquet-halls`, `/admin/banquet-specifications`, `/admin/banquet-halls/{id}/specifications` | GET/POST/PATCH/PUT/archive/delete |
 | Banquet operations | `/admin/banquet-packages`, `/admin/banquet-rate-plans` | GET/POST/PATCH/archive |
 | Banquet scheduling | `/admin/banquet-calendar`, `/admin/banquet-reservations`, `/admin/banquet-blocks` | GET/PATCH, GET/POST, cancel blocks |
 | Banquet media | `/admin/banquet-halls/{id}/images`, `/upload`, `/url`, `/admin/banquet-images/{id}` | GET/POST/PATCH/DELETE |
@@ -91,6 +97,8 @@ Hotel schema changes are represented in:
 - `supabase/migrations/202612030001_hotel_inventory_foundation.sql`
 - `supabase/migrations/202612030002_banquet_management.sql`
 - `supabase/migrations/202612030003_hotel_specification_order.sql`
+- `supabase/migrations/202612280002_customer_booking_checkout.sql`
+- `supabase/migrations/202612280003_rate_plan_booking_policy.sql`
 
 The schema covers room types, physical rooms, specifications/assignments, room images, room rate plans/date rates, customers, bookings/holds, room reservations/blocks, banquet halls/specifications/packages/rates/images/reservations/blocks, supporting indexes, and hotel permission rows. The migration definitions include check/foreign-key constraints and GiST overlap protection.
 
@@ -98,9 +106,48 @@ The schema covers room types, physical rooms, specifications/assignments, room i
 
 ## Storage, authentication, and background processing
 
-- Room/banquet images support upload or HTTP(S) URL, primary image selection, gallery/reference category, display order, and alt text. Uploads are content-type checked, bounded by the existing configured upload limit, processed by the existing image service, and stored using the existing Supabase Storage helpers. Metadata and object deletion/cleanup are handled together.
+- Room/banquet images support upload or HTTP(S) URL, primary image selection, gallery/reference category, display order, and alt text. Uploads are content-type checked, bounded by the existing configured upload limit, processed by the existing image service, and stored in `image imagement/uploads/rooms/<room name>/` or `image imagement/uploads/banquet/<hall name>/`. Entity folders are created and deleted with their database records. Metadata and local file deletion/cleanup are handled together.
 - Admin routes use the existing authentication/RBAC system and room/banquet-specific permissions. OpenAPI permission/dependency tests pass; no live role-based browser/API session test was performed.
 - `pns.tasks.expire_hotel_booking_holds` is registered on the existing Celery app, routed to `pns-maintenance`, and scheduled every 60 seconds. It expires room/banquet holds and related booking holds. The task was not executed against a live database or Redis broker.
+
+## Customer profiles, room bookings, and email
+
+The migrations `supabase/migrations/202612280002_customer_booking_checkout.sql` and
+`supabase/migrations/202612280003_rate_plan_booking_policy.sql` extend the existing shared
+`pns_customers`, `pns_bookings`, and room-rate-plan schema. They add consent and email-verification
+records, short-lived customer sessions, independent payment status/method fields, a payment
+transaction extension point, and a transactional email outbox. It does not rename or remove the
+existing customer contact columns or booking references.
+
+The public room flow saves a customer profile and consent first, verifies the email by a one-time
+code, then sends `POST /api/v1/hotel/public/bookings`. That booking is confirmed immediately with
+`payment_status=unpaid` and `payment_method=pay_at_hotel`; physical rooms are allocated in the same
+transaction. No payment provider is called. The admin customer views require `customers.read` or
+`customers.manage`; the migration grants both permissions to the built-in Super Admin group.
+
+Booking confirmation and hotel notification emails are written to the outbox in the booking
+transaction. The Celery maintenance task claims and retries those messages. Configure the backend
+environment with `PNS_SMTP_HOST`, `PNS_SMTP_PORT`, `PNS_SMTP_FROM_EMAIL`, and, when required,
+`PNS_SMTP_USERNAME` / `PNS_SMTP_PASSWORD`. `PNS_SMTP_USE_SSL` selects implicit TLS;
+`PNS_SMTP_STARTTLS` defaults to true. `PNS_RESERVATION_EMAIL` selects the hotel's notification
+address and defaults to `fo@hotelpnsnakshatra.com`. Without SMTP settings, outbox entries remain
+retryable and no email is reported as sent.
+
+The room operations area includes a physical-room calendar for reservations, active blocks,
+out-of-service rooms, and housekeeping state. Booking confirmation shows the allocated rooms,
+guest totals, meal plan, nightly prices, taxes, and pay-at-hotel status.
+Admins can configure booking/cancellation policy text per room rate plan; the selected policy is
+shown with the quote and retained in the booking price snapshot and notification email.
+
+The customer/booking and rate-plan-policy migrations have not been applied to a database in this
+verification. The customer migration does not replace customer records or rewrite
+`pns_bookings.customer_id`; the foundation schema already links each booking to a customer with a
+restrict-on-delete foreign key. Its normalized-email unique index checks for duplicate existing
+emails and stops rather than modifying historical customer or booking data if duplicates need
+review.
+
+The versioned migration files under `supabase/migrations/` are the production migration sources.
+They have not been applied to a database or verified against a staging copy.
 
 ## Verification report
 
@@ -112,11 +159,12 @@ The schema covers room types, physical rooms, specifications/assignments, room i
 | Type checking | PASS | Standalone `npm run typecheck` completed after the production build. |
 | Frontend lint | PASS | Targeted ESLint command for the changed public/admin Hotel Management components completed with exit code 0. |
 | Backend import and API registration | PASS | FastAPI import succeeded; OpenAPI listed the Hotel public/admin routes. |
-| Focused Hotel API/Celery tests | PASS | `test_hotel_admin_schema.py`, `test_hotel_admin_catalog.py`, and `test_background_jobs.py`: 31 passed. |
-| Backend regression tests | PARTIAL | 133 passed; the AVIF image-processing test fails because the installed Pillow AVIF plugin cannot decode the generated AVIF data in this Windows environment. Other backend tests passed. |
+| Focused booking/customer/admin-policy tests | PASS | `test_public_booking_workflow.py`, `test_booking_notifications.py`, `test_hotel_admin_schema.py`, and `test_hotel_booking_fixes.py`: 47 passed. |
+| Frontend API tests | PASS | `npm run test:frontend`: 6 passed. |
+| Backend regression tests | PASS | Full suite: 178 passed. The former 11 image-storage failures were obsolete Supabase-storage expectations against the committed local-filesystem storage service; they were replaced with tests for the current upload/read/delete/path contract. |
 | Room CRUD/inventory | IMPLEMENTED, NOT LIVE-TESTED | Admin UI and permission-protected API paths are present; no database mutations were made. |
 | Specifications and pricing | IMPLEMENTED, NOT LIVE-TESTED | Admin CRUD/assignment/rate/date-rate endpoints and UI are present; migration/database behavior not exercised. |
-| Image uploads and deletion | IMPLEMENTED, NOT STORAGE-VERIFIED | Validation, metadata, Storage integration, and cleanup paths are implemented; no live Supabase Storage upload/delete was performed. |
+| Image uploads and deletion | IMPLEMENTED | Uploads use local named room/banquet folders, with folder lifecycle tied to entity create/delete operations. |
 | Room/banquet availability and booking conflicts | IMPLEMENTED, NOT DATABASE-VERIFIED | API workflows and migration constraints are present; requires PostgreSQL staging tests for conflicts/concurrency. |
 | Authentication/RBAC | PARTIAL | Admin dependencies and permission checks are registered and tested; role workflows were not run against live sessions. |
 | Redis/Celery | PARTIAL | Task registration, queue routing, and schedule tests pass; no live Redis worker/beat execution was performed. |
@@ -125,10 +173,9 @@ The schema covers room types, physical rooms, specifications/assignments, room i
 ## Outstanding issues and deployment readiness
 
 - Apply and validate migrations in a disposable/staging Supabase PostgreSQL database; then run CRUD, reservation, overlap/concurrency, and price snapshot integration tests there.
-- Verify Supabase Storage upload, signed/public URL retrieval, deletion, and failure cleanup with staging credentials.
+- Verify persistent local image uploads, serving, deletion, and cleanup on the deployment volume.
 - Run authenticated browser workflows, read-only/admin RBAC cases, and mobile/responsive checks against a running staging stack.
 - Run Redis/Celery worker and beat against staging and verify hold expiration.
-- Resolve the AVIF decoder failure in the current Windows environment or remove AVIF from the supported upload contract after an explicit product decision.
 - Payment-provider integration and coupon validation were not enabled or verified in this work; reservation confirmation currently depends on existing backend workflow/configuration.
 
 **Deployment readiness: NOT READY.** The application builds and the API/UI implementation is present, but database/storage/worker end-to-end validation is incomplete and one backend regression test remains failing.

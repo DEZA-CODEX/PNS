@@ -24,7 +24,15 @@ from app.core.rate_limit import (
 )
 from app.repositories.admin_repository import escape_ilike, write_audit_event
 from app.services.image_service import process_image_upload
-from app.services.image_storage import delete_object, get_object, resolve_object_url, upload_object
+from app.services.image_storage import (
+    delete_entity_image_folder,
+    delete_object,
+    ensure_entity_image_folder,
+    entity_folder_name,
+    get_object,
+    resolve_object_url,
+    upload_object,
+)
 from hotel_management.schemas.hotel import (
     BanquetBlockPayload,
     BanquetEnquiryPayload,
@@ -34,6 +42,8 @@ from hotel_management.schemas.hotel import (
     HotelImageURLPayload,
     PhysicalRoomPatch,
     PhysicalRoomPayload,
+    GuestOccupancy,
+    PublicBookingPayload,
     ReservationStatusPayload,
     RoomBlockPayload,
     RoomQuotePayload,
@@ -42,10 +52,15 @@ from hotel_management.schemas.hotel import (
     RoomTypePayload,
 )
 from hotel_management.services.hotel_pricing import (
+    MAX_STAY_NIGHTS,
     calculate_banquet_quote,
     calculate_room_quote,
     get_hotel_timezone,
     to_hotel_local,
+)
+from hotel_management.services.customer_service import (
+    find_or_create_customer,
+    get_verified_customer,
 )
 
 router = APIRouter(prefix="/hotel", tags=["hotel"])
@@ -242,9 +257,17 @@ async def _idempotent_booking_replay(
 ) -> dict[str, Any] | None:
     result = await db.execute(
         text("""
-            SELECT booking_reference, status, total, currency, pricing_snapshot
-            FROM public.pns_bookings
-            WHERE idempotency_key = :key AND booking_type = :booking_type
+            SELECT b.id, b.booking_reference, b.status, b.payment_status, b.payment_method,
+                   b.total, b.currency, b.pricing_snapshot,
+                   (SELECT min(br.check_in_at) FROM public.pns_booking_rooms br WHERE br.booking_id = b.id) AS check_in_at,
+                   (SELECT max(br.check_out_at) FROM public.pns_booking_rooms br WHERE br.booking_id = b.id) AS check_out_at,
+                   (SELECT jsonb_agg(r.room_number ORDER BY r.room_number)
+                    FROM public.pns_room_reservations rr
+                    JOIN public.pns_booking_rooms br ON br.id = rr.booking_room_id
+                    JOIN public.pns_rooms r ON r.id = rr.room_id
+                    WHERE br.booking_id = b.id) AS room_numbers
+            FROM public.pns_bookings b
+            WHERE b.idempotency_key = :key AND b.booking_type = :booking_type
         """),
         {"key": key, "booking_type": booking_type},
     )
@@ -262,8 +285,13 @@ async def _idempotent_booking_replay(
         "requestId": _request_id(request),
         "bookingReference": existing["booking_reference"],
         "status": existing["status"],
+        "paymentStatus": existing["payment_status"],
+        "paymentMethod": existing["payment_method"],
         "total": existing["total"],
         "currency": existing["currency"],
+        "checkIn": existing["check_in_at"],
+        "checkOut": existing["check_out_at"],
+        "roomNumbers": existing["room_numbers"] or [],
         "quote": snapshot.get("quote") if isinstance(snapshot, dict) else None,
         "idempotentReplay": True,
     }
@@ -360,18 +388,19 @@ async def _save_hotel_image(
     resolved_url = image_url
     try:
         exists_check = await db.execute(
-            text(f"SELECT id FROM public.{owner_table} WHERE id = :id"),
+            text(f"SELECT id, name FROM public.{owner_table} WHERE id = :id"),
             {"id": owner_id},
         )
-        if exists_check.first() is None:
+        owner = exists_check.mappings().first()
+        if owner is None:
             raise HTTPException(status_code=404, detail="Hotel image owner not found.")
         if data is not None:
             processed_data, stored_name, _ = await asyncio.to_thread(
                 process_image_upload, data, filename
             )
-            storage_path = (
-                f"uploads/hotel/{owner_table.removeprefix('pns_')}/{owner_id}/{stored_name}"
-            )
+            image_folder = "rooms" if owner_table == "pns_room_types" else "banquet"
+            folder_name = entity_folder_name(str(owner["name"]))
+            storage_path = f"uploads/{image_folder}/{folder_name}/{stored_name}"
             resolved_url = await upload_object(storage_path, processed_data)
             storage_upload_confirmed = True
             image_url = None
@@ -607,6 +636,7 @@ async def public_rooms(db: Database, request: Request) -> dict[str, Any]:
                        'extraChildPrice', rp.extra_child_price,
                        'foodPricePerPerson', rp.food_price_per_person,
                        'taxPercent', rp.tax_percent, 'currency', rp.currency,
+                       'bookingPolicy', rp.booking_policy,
                        'checkInTime', rp.check_in_time, 'checkOutTime', rp.check_out_time,
                        'validFrom', lower(rp.valid_dates),
                        'validTo', upper(rp.valid_dates) - 1
@@ -721,7 +751,99 @@ async def public_banquets(db: Database, request: Request) -> dict[str, Any]:
         raise _migration_required(error) from error
 
 
-async def _room_quote_data(db: AsyncSession, payload: RoomQuotePayload) -> dict[str, Any]:
+# The only definition of "this physical room is free for this stay".
+# Housekeeping is checked at check-in, not when selling.
+_FREE_ROOM_SQL = """
+    r.room_type_id = :room_type_id
+    AND r.is_active AND r.operational_status = 'active'
+    AND NOT EXISTS (
+      SELECT 1 FROM public.pns_room_reservations rr
+      WHERE rr.room_id = r.id
+        AND rr.status IN ('held', 'confirmed', 'checked_in')
+        AND (rr.status <> 'held' OR rr.hold_expires_at > now())
+        AND rr.reserved_during && tstzrange(:check_in_at, :check_out_at, '[)')
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM public.pns_room_blocks rb
+      WHERE rb.room_id = r.id AND rb.status = 'active'
+        AND rb.blocked_during && tstzrange(:check_in_at, :check_out_at, '[)')
+    )
+"""
+
+
+async def _count_free_rooms(
+    db: AsyncSession, room_type_id: UUID, check_in_at: datetime, check_out_at: datetime
+) -> int:
+    result = await db.execute(
+        text(f"SELECT count(*) FROM public.pns_rooms r WHERE {_FREE_ROOM_SQL}"),
+        {
+            "room_type_id": room_type_id,
+            "check_in_at": check_in_at,
+            "check_out_at": check_out_at,
+        },
+    )
+    return int(result.scalar_one())
+
+
+def _minimum_rooms_for_guests(
+    room_type: dict[str, Any], adults: int, children: int
+) -> int | None:
+    max_adults = int(room_type["max_adults"])
+    max_children = int(room_type["max_children"])
+    max_occupancy = int(room_type["max_occupancy"])
+    if adults > 0 and max_adults <= 0:
+        return None
+    if children > 0 and max_children <= 0:
+        return None
+
+    requirements = [1]
+    if adults > 0:
+        requirements.append((adults + max_adults - 1) // max_adults)
+    if children > 0 and max_children > 0:
+        requirements.append((children + max_children - 1) // max_children)
+    total_guests = adults + children
+    requirements.append((total_guests + max_occupancy - 1) // max_occupancy)
+    return max(requirements)
+
+
+def _room_capacity_error(
+    room_type: dict[str, Any], adults: int, children: int, requested_rooms: int
+) -> str | None:
+    required_rooms = _minimum_rooms_for_guests(room_type, adults, children)
+    if required_rooms is None:
+        if adults > 0 and int(room_type["max_adults"]) <= 0:
+            return "This room type is not configured to accommodate adult guests. Choose another room type."
+        return "This room type is not configured to accommodate child guests. Choose another room type."
+    if required_rooms <= requested_rooms:
+        return None
+    return (
+        f"These guests need at least {required_rooms} rooms of this room type. "
+        f"Increase Rooms from {requested_rooms} to {required_rooms} or more, then check again."
+    )
+
+
+def _guest_room_capacity_error(
+    room_type: dict[str, Any], guests: list[GuestOccupancy]
+) -> str | None:
+    max_adults = int(room_type["max_adults"])
+    max_children = int(room_type["max_children"])
+    max_occupancy = int(room_type["max_occupancy"])
+    for index, occupancy in enumerate(guests, start=1):
+        if occupancy.adults > max_adults:
+            return f"Room {index} exceeds the maximum of {max_adults} adults."
+        if occupancy.children > max_children:
+            return f"Room {index} exceeds the maximum of {max_children} children."
+        if occupancy.adults + occupancy.children > max_occupancy:
+            return f"Room {index} exceeds the maximum occupancy of {max_occupancy} guests."
+    return None
+
+
+async def _room_quote_data(
+    db: AsyncSession,
+    payload: RoomQuotePayload,
+    *,
+    guest_occupancies: list[GuestOccupancy] | None = None,
+) -> dict[str, Any]:
     room_type_result = await db.execute(text("""
         SELECT id, max_adults, max_children, max_occupancy
         FROM public.pns_room_types
@@ -730,12 +852,18 @@ async def _room_quote_data(db: AsyncSession, payload: RoomQuotePayload) -> dict[
     room_type = room_type_result.mappings().first()
     if room_type is None:
         raise HTTPException(status_code=404, detail="Room type not found.")
-    if (
-        payload.adults > room_type["max_adults"] * payload.rooms
-        or payload.children > room_type["max_children"] * payload.rooms
-        or payload.adults + payload.children > room_type["max_occupancy"] * payload.rooms
-    ):
-        raise HTTPException(status_code=422, detail="Guest count exceeds this room type's capacity.")
+    capacity_error = _room_capacity_error(
+        dict(room_type), payload.adults, payload.children, payload.rooms
+    )
+    if capacity_error:
+        raise HTTPException(
+            status_code=422,
+            detail=capacity_error,
+        )
+    if guest_occupancies is not None:
+        guest_capacity_error = _guest_room_capacity_error(dict(room_type), guest_occupancies)
+        if guest_capacity_error:
+            raise HTTPException(status_code=422, detail=guest_capacity_error)
 
     tz_name = get_settings().hotel_timezone
     local_in = to_hotel_local(payload.check_in_at, tz_name)
@@ -744,13 +872,11 @@ async def _room_quote_data(db: AsyncSession, payload: RoomQuotePayload) -> dict[
     check_out_date = local_out.date()
     if check_out_date <= check_in_date:
         raise HTTPException(status_code=422, detail="The stay must include at least one night.")
-    today_local = datetime.now(get_hotel_timezone(tz_name)).date()
-    require_clean = check_in_date <= today_local
 
     rate_result = await db.execute(text("""
         SELECT id, room_type_id, meal_plan, pricing_unit, booking_mode, base_price,
                extra_adult_price, extra_child_price, food_price_per_person, tax_percent,
-               currency, check_in_time, check_out_time
+               currency, check_in_time, check_out_time, base_adults, tax_mode, booking_policy
         FROM public.pns_room_rate_plans
         WHERE id = :rate_plan_id AND room_type_id = :room_type_id AND is_active
           AND (valid_dates IS NULL OR valid_dates @>
@@ -769,31 +895,9 @@ async def _room_quote_data(db: AsyncSession, payload: RoomQuotePayload) -> dict[
     if rate_plan["pricing_unit"] != "night" or rate_plan["booking_mode"] not in {"overnight", "both"}:
         raise HTTPException(status_code=422, detail="This rate plan does not support overnight stays.")
 
-    availability = await db.execute(text("""
-        SELECT count(*) AS available_rooms
-        FROM public.pns_rooms r
-        WHERE r.room_type_id = :room_type_id
-          AND r.is_active AND r.operational_status = 'active'
-          AND (NOT :require_clean OR r.housekeeping_status IN ('clean', 'inspected'))
-          AND NOT EXISTS (
-            SELECT 1 FROM public.pns_room_reservations rr
-            WHERE rr.room_id = r.id
-              AND rr.status IN ('held', 'confirmed', 'checked_in')
-              AND (rr.status <> 'held' OR rr.hold_expires_at > now())
-              AND rr.reserved_during && tstzrange(:check_in_at, :check_out_at, '[)')
-          )
-          AND NOT EXISTS (
-            SELECT 1 FROM public.pns_room_blocks rb
-            WHERE rb.room_id = r.id AND rb.status = 'active'
-              AND rb.blocked_during && tstzrange(:check_in_at, :check_out_at, '[)')
-          )
-    """), {
-        "room_type_id": payload.room_type_id,
-        "require_clean": require_clean,
-        "check_in_at": payload.check_in_at,
-        "check_out_at": payload.check_out_at,
-    })
-    available_rooms = int(availability.scalar_one())
+    available_rooms = await _count_free_rooms(
+        db, payload.room_type_id, payload.check_in_at, payload.check_out_at
+    )
     if available_rooms < payload.rooms:
         raise HTTPException(
             status_code=409,
@@ -829,11 +933,11 @@ async def _room_quote_data(db: AsyncSession, payload: RoomQuotePayload) -> dict[
         )
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
+    quote["bookingPolicy"] = rate_plan["booking_policy"] or ""
     return {
         "ratePlan": dict(rate_plan),
         "quote": quote,
         "availableRooms": available_rooms,
-        "requireClean": require_clean,
     }
 
 
@@ -860,9 +964,11 @@ async def public_room_availability(
     today_local = datetime.now(get_hotel_timezone(tz_name)).date()
     if local_in.date() < today_local:
         raise HTTPException(status_code=422, detail="Check-in date cannot be in the past.")
-    if local_out.date() <= local_in.date():
+    nights = (local_out.date() - local_in.date()).days
+    if nights <= 0:
         raise HTTPException(status_code=422, detail="The stay must include at least one night.")
-    require_clean = local_in.date() <= today_local
+    if nights > MAX_STAY_NIGHTS or (local_in.date() - today_local).days > 730:
+        raise HTTPException(status_code=422, detail="The stay is outside the bookable limits.")
     try:
         room_type_result = await db.execute(text("""
             SELECT max_adults, max_children, max_occupancy
@@ -871,36 +977,13 @@ async def public_room_availability(
         room_type = room_type_result.mappings().first()
         if room_type is None:
             raise HTTPException(status_code=404, detail="Room type not found.")
-        if (
-            adults > room_type["max_adults"] * rooms
-            or children > room_type["max_children"] * rooms
-            or adults + children > room_type["max_occupancy"] * rooms
-        ):
-            raise HTTPException(status_code=422, detail="Guest count exceeds this room type's capacity.")
-        result = await db.execute(text("""
-            SELECT count(*) FROM public.pns_rooms r
-            WHERE r.room_type_id = :room_type_id
-              AND r.is_active AND r.operational_status = 'active'
-              AND (NOT :require_clean OR r.housekeeping_status IN ('clean', 'inspected'))
-              AND NOT EXISTS (
-                SELECT 1 FROM public.pns_room_reservations rr
-                WHERE rr.room_id = r.id
-                  AND rr.status IN ('held', 'confirmed', 'checked_in')
-                  AND (rr.status <> 'held' OR rr.hold_expires_at > now())
-                  AND rr.reserved_during && tstzrange(:check_in_at, :check_out_at, '[)')
-              )
-              AND NOT EXISTS (
-                SELECT 1 FROM public.pns_room_blocks rb
-                WHERE rb.room_id = r.id AND rb.status = 'active'
-                  AND rb.blocked_during && tstzrange(:check_in_at, :check_out_at, '[)')
-              )
-        """), {
-            "room_type_id": room_type_id,
-            "require_clean": require_clean,
-            "check_in_at": check_in_at,
-            "check_out_at": check_out_at,
-        })
-        available_rooms = int(result.scalar_one())
+        capacity_error = _room_capacity_error(dict(room_type), adults, children, rooms)
+        if capacity_error:
+            raise HTTPException(
+                status_code=422,
+                detail=capacity_error,
+            )
+        available_rooms = await _count_free_rooms(db, room_type_id, check_in_at, check_out_at)
         return {
             "success": True,
             "requestId": _request_id(request),
@@ -950,9 +1033,14 @@ async def create_public_room_reservation(
     )
     key = _resolve_idempotency_key(idempotency_key)
     request_snapshot = payload.model_dump(mode="json")
-    now = datetime.now(timezone.utc)
-    hold_expires_at = now + timedelta(minutes=15)
+    request_snapshot.pop("customer_access_token", None)
     try:
+        customer = await get_verified_customer(db, payload.customer_id, payload.customer_access_token)
+        if customer is None:
+            raise HTTPException(
+                status_code=401,
+                detail="Verify your email before creating a reservation.",
+            )
         replay = await _idempotent_booking_replay(db, request, key, request_snapshot, "room")
         if replay is not None:
             return replay
@@ -970,31 +1058,26 @@ async def create_public_room_reservation(
                 rooms=payload.rooms,
                 meal_plan=payload.meal_plan,
             ),
+            guest_occupancies=payload.guest_occupancies,
         )
         quote = quote_data["quote"]
-        require_clean = bool(quote_data.get("requireClean", False))
-        customer_result = await db.execute(text("""
-            INSERT INTO public.pns_customers (full_name, email, phone)
-            VALUES (:full_name, :email, :phone)
-            RETURNING id
-        """), {
-            "full_name": payload.full_name,
-            "email": payload.email,
-            "phone": payload.phone,
-        })
-        customer_id = customer_result.scalar_one()
+        if payload.expected_total is not None and payload.expected_total != quote["total"]:
+            raise HTTPException(
+                status_code=409,
+                detail="The price changed. Check availability and price again.",
+            )
         booking_reference = f"PNS-{uuid4().hex[:12].upper()}"
         booking = await db.execute(text("""
             INSERT INTO public.pns_bookings
-              (booking_reference, customer_id, booking_type, status, currency,
-               subtotal, tax_total, total, pricing_snapshot, idempotency_key)
+              (booking_reference, customer_id, booking_type, status, payment_status,
+               payment_method, currency, subtotal, tax_total, total, pricing_snapshot, idempotency_key)
             VALUES
-              (:reference, :customer_id, 'room', 'held', :currency,
-               :subtotal, :tax, :total, CAST(:snapshot AS jsonb), :key)
+              (:reference, :customer_id, 'room', 'confirmed', 'unpaid',
+               'pay_at_hotel', :currency, :subtotal, :tax, :total, CAST(:snapshot AS jsonb), :key)
             RETURNING id
         """), {
             "reference": booking_reference,
-            "customer_id": customer_id,
+            "customer_id": payload.customer_id,
             "currency": quote["currency"],
             "subtotal": quote["breakdown"]["subtotal"],
             "tax": quote["breakdown"]["tax"],
@@ -1003,87 +1086,156 @@ async def create_public_room_reservation(
             "key": key,
         })
         booking_id = booking.scalar_one()
-        booking_room = await db.execute(text("""
-            INSERT INTO public.pns_booking_rooms
-              (booking_id, room_type_id, rate_plan_id, check_in_at, check_out_at,
-               adults, children, price_snapshot)
-            VALUES
-              (:booking_id, :room_type_id, :rate_plan_id, :check_in_at, :check_out_at,
-               :adults, :children, CAST(:snapshot AS jsonb))
-            RETURNING id
-        """), {
-            "booking_id": booking_id,
+        guest_occupancies = payload.guest_occupancies or [
+            {"adults": payload.adults, "children": payload.children}
+        ]
+        booking_room_ids: list[UUID] = []
+        for occupancy in guest_occupancies:
+            booking_room = await db.execute(text("""
+                INSERT INTO public.pns_booking_rooms
+                  (booking_id, room_type_id, rate_plan_id, check_in_at, check_out_at,
+                   adults, children, price_snapshot)
+                VALUES
+                  (:booking_id, :room_type_id, :rate_plan_id, :check_in_at, :check_out_at,
+                   :adults, :children, CAST(:snapshot AS jsonb))
+                RETURNING id
+            """), {
+                "booking_id": booking_id,
+                "room_type_id": payload.room_type_id,
+                "rate_plan_id": payload.rate_plan_id,
+                "check_in_at": payload.check_in_at,
+                "check_out_at": payload.check_out_at,
+                "adults": occupancy["adults"] if isinstance(occupancy, dict) else occupancy.adults,
+                "children": occupancy["children"] if isinstance(occupancy, dict) else occupancy.children,
+                "snapshot": json.dumps(quote, default=str),
+            })
+            booking_room_ids.append(booking_room.scalar_one())
+
+        stay = {
             "room_type_id": payload.room_type_id,
-            "rate_plan_id": payload.rate_plan_id,
             "check_in_at": payload.check_in_at,
             "check_out_at": payload.check_out_at,
-            "adults": payload.adults,
-            "children": payload.children,
-            "snapshot": json.dumps(quote, default=str),
-        })
-        booking_room_id = booking_room.scalar_one()
-
-        allocated = await db.execute(text("""
-            SELECT r.id
-            FROM public.pns_rooms r
-            WHERE r.room_type_id = :room_type_id
-              AND r.is_active AND r.operational_status = 'active'
-              AND (NOT :require_clean OR r.housekeeping_status IN ('clean', 'inspected'))
-              AND NOT EXISTS (
-                SELECT 1 FROM public.pns_room_reservations rr
-                WHERE rr.room_id = r.id
-                  AND rr.status IN ('held', 'confirmed', 'checked_in')
-                  AND (rr.status <> 'held' OR rr.hold_expires_at > now())
-                  AND rr.reserved_during && tstzrange(:check_in_at, :check_out_at, '[)')
-              )
-              AND NOT EXISTS (
-                SELECT 1 FROM public.pns_room_blocks rb
-                WHERE rb.room_id = r.id AND rb.status = 'active'
-                  AND rb.blocked_during && tstzrange(:check_in_at, :check_out_at, '[)')
-              )
-            ORDER BY r.room_number
+        }
+        allocated = await db.execute(text(f"""
+            SELECT r.id FROM public.pns_rooms r
+            WHERE {_FREE_ROOM_SQL}
+            ORDER BY (r.housekeeping_status IN ('clean', 'inspected')) DESC, r.room_number
             FOR UPDATE OF r SKIP LOCKED
             LIMIT :rooms
-        """), {
-            "room_type_id": payload.room_type_id,
-            "require_clean": require_clean,
-            "check_in_at": payload.check_in_at,
-            "check_out_at": payload.check_out_at,
-            "rooms": payload.rooms,
-        })
+        """), {**stay, "rooms": payload.rooms})
         room_ids = [row["id"] for row in allocated.mappings().all()]
-        if len(room_ids) < payload.rooms:
+        # A block may have been committed while we were locking. A new statement sees it.
+        blocked = False
+        if room_ids:
+            blocked = (await db.execute(text("""
+                SELECT EXISTS (
+                  SELECT 1 FROM public.pns_room_blocks
+                  WHERE room_id = ANY(:room_ids) AND status = 'active'
+                    AND blocked_during && tstzrange(:check_in_at, :check_out_at, '[)')
+                )
+            """), {**stay, "room_ids": room_ids})).scalar_one()
+        if blocked or len(room_ids) < payload.rooms:
             await db.rollback()
             raise HTTPException(
                 status_code=409,
                 detail="Room availability changed while reserving. Please search again.",
             )
-        for room_id in room_ids:
+        for room_index, room_id in enumerate(room_ids):
+            booking_room_id = booking_room_ids[min(room_index, len(booking_room_ids) - 1)]
             await db.execute(text("""
                 INSERT INTO public.pns_room_reservations
                   (booking_room_id, room_id, reserved_during, status, hold_expires_at)
                 VALUES
                   (:booking_room_id, :room_id, tstzrange(:check_in_at, :check_out_at, '[)'),
-                   'held', :hold_expires_at)
+                   'confirmed', NULL)
             """), {
                 "booking_room_id": booking_room_id,
                 "room_id": room_id,
                 "check_in_at": payload.check_in_at,
                 "check_out_at": payload.check_out_at,
-                "hold_expires_at": hold_expires_at,
             })
-        await db.execute(text("""
-            INSERT INTO public.pns_booking_holds
-              (booking_id, status, expires_at, idempotency_key)
-            VALUES (:booking_id, 'active', :expires_at, :key)
-        """), {"booking_id": booking_id, "expires_at": hold_expires_at, "key": key})
+
+        room_type_result = await db.execute(
+            text("SELECT name FROM public.pns_room_types WHERE id = :id"),
+            {"id": payload.room_type_id},
+        )
+        room_type_name = room_type_result.scalar_one()
+        room_number_result = await db.execute(
+            text("SELECT room_number FROM public.pns_rooms WHERE id = ANY(:ids) ORDER BY room_number"),
+            {"ids": room_ids},
+        )
+        room_numbers = list(room_number_result.scalars().all())
+        settings = get_settings()
+        email_payload = {
+            "bookingReference": booking_reference,
+            "customerName": customer["full_name"],
+            "customerEmail": customer["email"],
+            "customerPhone": customer["phone"],
+            "roomType": room_type_name,
+            "rooms": payload.rooms,
+            "roomNumbers": room_numbers,
+            "checkIn": payload.check_in_at.isoformat(),
+            "checkOut": payload.check_out_at.isoformat(),
+            "guests": {"adults": payload.adults, "children": payload.children},
+            "mealPlan": quote_data["ratePlan"]["meal_plan"],
+            "guestRooms": [
+                {
+                    "adults": item["adults"] if isinstance(item, dict) else item.adults,
+                    "children": item["children"] if isinstance(item, dict) else item.children,
+                }
+                for item in guest_occupancies
+            ],
+            "quote": quote,
+            "currency": quote["currency"],
+            "hotelContactPhone": settings.hotel_contact_phone,
+            "hotelContactEmail": settings.reservation_email,
+            "adminUrl": f"{settings.frontend_url.rstrip('/')}/admin" if settings.frontend_url else "",
+        }
+        await db.execute(
+            text("""
+                INSERT INTO public.pns_booking_email_outbox
+                  (booking_id, customer_id, recipient_email, email_type, subject, payload)
+                VALUES (:booking_id, :customer_id, :email, 'booking_confirmation', :subject,
+                        CAST(:payload AS jsonb))
+            """),
+            {
+                "booking_id": booking_id,
+                "customer_id": payload.customer_id,
+                "email": customer["email"],
+                "subject": f"Booking Confirmation – PNS Hotel Nakshatra – {booking_reference}",
+                "payload": json.dumps(email_payload, default=str),
+            },
+        )
+        await db.execute(
+            text("""
+                INSERT INTO public.pns_booking_email_outbox
+                  (booking_id, customer_id, recipient_email, email_type, subject, payload)
+                VALUES (:booking_id, :customer_id, :email, 'hotel_notification', :subject,
+                        CAST(:payload AS jsonb))
+            """),
+            {
+                "booking_id": booking_id,
+                "customer_id": payload.customer_id,
+                "email": settings.reservation_email,
+                "subject": f"New Room Reservation – {booking_reference}",
+                "payload": json.dumps(email_payload, default=str),
+            },
+        )
         await db.commit()
         return {
             "success": True,
             "requestId": _request_id(request),
             "bookingReference": booking_reference,
-            "status": "held",
-            "holdExpiresAt": hold_expires_at,
+            "status": "confirmed",
+            "paymentStatus": "unpaid",
+            "paymentMethod": "pay_at_hotel",
+            "checkIn": payload.check_in_at,
+            "checkOut": payload.check_out_at,
+            "roomType": room_type_name,
+            "roomNumbers": room_numbers,
+            "rooms": payload.rooms,
+            "guests": {"adults": payload.adults, "children": payload.children},
+            "mealPlan": quote_data["ratePlan"]["meal_plan"],
             "quote": quote,
         }
     except HTTPException:
@@ -1100,6 +1252,69 @@ async def create_public_room_reservation(
             status_code=409,
             detail="The selected rooms were just reserved. Please check availability again.",
         ) from error
+    except Exception as error:
+        await db.rollback()
+        raise _migration_required(error) from error
+
+
+@router.post("/public/bookings", status_code=201)
+async def create_public_booking(
+    payload: PublicBookingPayload,
+    db: Database,
+    request: Request,
+) -> dict[str, Any]:
+    if payload.payment_method != "pay_at_hotel":
+        raise HTTPException(status_code=422, detail="Only pay-at-hotel reservations are currently available.")
+    adults = sum(room.adults for room in payload.rooms)
+    children = sum(room.children for room in payload.rooms)
+    if adults + children > 40:
+        raise HTTPException(status_code=422, detail="A reservation can include up to 40 guests.")
+    try:
+        rate_result = await db.execute(
+            text("""
+                SELECT check_in_time, check_out_time
+                FROM public.pns_room_rate_plans
+                WHERE id = :rate_plan_id AND room_type_id = :room_type_id
+            """),
+            {"rate_plan_id": payload.rate_plan_id, "room_type_id": payload.room_type_id},
+        )
+        rate_plan = rate_result.mappings().first()
+        if rate_plan is None:
+            raise HTTPException(status_code=404, detail="The selected rate plan is unavailable.")
+        timezone_value = get_hotel_timezone(get_settings().hotel_timezone)
+        check_in_at = datetime.combine(
+            payload.check_in,
+            rate_plan["check_in_time"] or time(14, 0),
+            tzinfo=timezone_value,
+        )
+        check_out_at = datetime.combine(
+            payload.check_out,
+            rate_plan["check_out_time"] or time(11, 0),
+            tzinfo=timezone_value,
+        )
+        reservation = RoomReservationPayload(
+            customer_id=payload.customer_id,
+            customer_access_token=payload.customer_access_token,
+            room_type_id=payload.room_type_id,
+            rate_plan_id=payload.rate_plan_id,
+            check_in_at=check_in_at,
+            check_out_at=check_out_at,
+            adults=adults,
+            children=children,
+            rooms=len(payload.rooms),
+            guest_occupancies=payload.rooms,
+            meal_plan=payload.meal_plan,
+            expected_total=payload.expected_total,
+        )
+        return await create_public_room_reservation(
+            payload=reservation,
+            db=db,
+            request=request,
+            idempotency_key=payload.idempotency_key,
+        )
+    except HTTPException:
+        await db.rollback()
+        raise
     except Exception as error:
         await db.rollback()
         raise _migration_required(error) from error
@@ -1324,16 +1539,30 @@ async def create_banquet_enquiry(
             lock_hall=True,
         )
         quote = data["quote"]
-        customer_result = await db.execute(text("""
-            INSERT INTO public.pns_customers (full_name, email, phone)
-            VALUES (:full_name, :email, :phone)
-            RETURNING id
-        """), {
-            "full_name": payload.full_name,
-            "email": payload.email,
-            "phone": payload.phone,
-        })
-        customer_id = customer_result.scalar_one()
+        customer_id = await find_or_create_customer(
+            db,
+            full_name=payload.full_name,
+            email=payload.email,
+            phone=payload.phone,
+        )
+        await db.execute(
+            text("""
+                INSERT INTO public.pns_customer_consents
+                  (customer_id, consent_type, consent_given, policy_version)
+                SELECT :customer_id, 'personal_data_processing', true, :policy_version
+                WHERE NOT EXISTS (
+                  SELECT 1 FROM public.pns_customer_consents
+                  WHERE customer_id = :customer_id
+                    AND consent_type = 'personal_data_processing'
+                    AND policy_version = :policy_version
+                    AND consent_given AND withdrawn_at IS NULL
+                )
+            """),
+            {
+                "customer_id": customer_id,
+                "policy_version": get_settings().privacy_policy_version,
+            },
+        )
         booking_reference = f"PNS-{uuid4().hex[:12].upper()}"
         booking = await db.execute(text("""
             INSERT INTO public.pns_bookings
@@ -1573,6 +1802,7 @@ async def create_room_type(
             str(row["id"]), "success", _request_id(request)
         )
         await db.commit()
+        ensure_entity_image_folder("rooms", str(row["name"]))
         return {"success": True, "requestId": _request_id(request), "item": dict(row)}
     except IntegrityError as error:
         await db.rollback()
@@ -1710,7 +1940,6 @@ async def delete_room_type(
               EXISTS (SELECT 1 FROM public.pns_rooms WHERE room_type_id = :id)
               OR EXISTS (SELECT 1 FROM public.pns_room_type_specifications WHERE room_type_id = :id)
               OR EXISTS (SELECT 1 FROM public.pns_room_type_amenities WHERE room_type_id = :id)
-              OR EXISTS (SELECT 1 FROM public.pns_room_images WHERE room_type_id = :id)
               OR EXISTS (SELECT 1 FROM public.pns_room_rate_plans WHERE room_type_id = :id)
               OR EXISTS (SELECT 1 FROM public.pns_booking_rooms WHERE room_type_id = :id)
               OR EXISTS (SELECT 1 FROM public.pns_room_blocks WHERE room_type_id = :id)
@@ -1718,7 +1947,7 @@ async def delete_room_type(
         if dependencies.scalar_one():
             raise HTTPException(
                 status_code=409,
-                detail="This room type has related inventory or booking data and cannot be deleted. Archive it instead.",
+                detail="This room type has related inventory or booking data and cannot be deleted. Its room images and image folder are removed when deletion succeeds.",
             )
 
         await db.execute(text(
@@ -1729,6 +1958,10 @@ async def delete_room_type(
             str(room_type_id), "success", _request_id(request)
         )
         await db.commit()
+        try:
+            delete_entity_image_folder("rooms", str(room_type["name"]))
+        except OSError:
+            logger.exception("Could not remove the deleted room type image folder (id=%s).", room_type_id)
         return {
             "success": True,
             "requestId": _request_id(request),
@@ -2015,6 +2248,16 @@ async def list_room_reservations(
                    upper(rr.reserved_during) AS reserved_end_at,
                    rr.hold_expires_at, b.id AS booking_id,
                    b.booking_reference, b.status AS booking_status, b.total, b.currency,
+                   b.payment_status, b.payment_method,
+                   (SELECT CASE
+                     WHEN count(*) = 0 THEN 'not_queued'
+                     WHEN bool_and(e.status = 'sent') THEN 'sent'
+                     WHEN bool_or(e.status = 'failed') THEN 'failed'
+                     ELSE 'pending'
+                   END
+                    FROM public.pns_booking_email_outbox e
+                    WHERE e.booking_id = b.id
+                      AND e.email_type IN ('booking_confirmation', 'hotel_notification')) AS email_status,
                    c.full_name, c.email, c.phone, r.room_number, rt.name AS room_type_name,
                    br.check_in_at, br.check_out_at, br.adults, br.children
             FROM public.pns_room_reservations rr
@@ -2040,6 +2283,78 @@ async def list_room_reservations(
             "requestId": _request_id(request),
             "items": [_serialize_row(row) for row in result.mappings().all()],
             "total": count.scalar_one(),
+        }
+    except Exception as error:
+        raise _migration_required(error) from error
+
+
+@router.get("/admin/room-calendar")
+async def list_room_calendar(
+    db: Database,
+    request: Request,
+    _: Annotated[AdminContext, Depends(require_permission("rooms.inventory.manage"))],
+    start_at: datetime,
+    end_at: datetime,
+    room_id: UUID | None = Query(default=None),
+) -> dict[str, Any]:
+    if start_at.tzinfo is None or end_at.tzinfo is None or end_at <= start_at:
+        raise HTTPException(status_code=422, detail="Provide a valid timezone-aware calendar range.")
+    try:
+        rooms_result = await db.execute(text("""
+            SELECT r.id, r.room_number, r.room_type_id, rt.name AS room_type_name,
+                   r.floor, r.operational_status, r.housekeeping_status,
+                   r.maintenance_notes, r.is_active
+            FROM public.pns_rooms r
+            JOIN public.pns_room_types rt ON rt.id = r.room_type_id
+            WHERE :room_id IS NULL OR r.id = :room_id
+            ORDER BY r.room_number
+        """), {"room_id": room_id})
+        events_result = await db.execute(text("""
+            SELECT 'reservation' AS entry_type, rr.id, rr.room_id, r.room_number,
+                   rt.name AS room_type_name,
+                   lower(rr.reserved_during) AS start_at,
+                   upper(rr.reserved_during) AS end_at,
+                   rr.status, b.booking_reference AS label,
+                   br.adults, br.children
+            FROM public.pns_room_reservations rr
+            JOIN public.pns_booking_rooms br ON br.id = rr.booking_room_id
+            JOIN public.pns_bookings b ON b.id = br.booking_id
+            JOIN public.pns_rooms r ON r.id = rr.room_id
+            JOIN public.pns_room_types rt ON rt.id = br.room_type_id
+            WHERE rr.reserved_during && tstzrange(:start_at, :end_at, '[)')
+              AND (rr.status IN ('confirmed', 'checked_in', 'checked_out')
+                   OR (rr.status = 'held' AND rr.hold_expires_at > now()))
+              AND (:room_id IS NULL OR rr.room_id = :room_id)
+            UNION ALL
+            SELECT 'block' AS entry_type, rb.id, rb.room_id, r.room_number,
+                   rt.name AS room_type_name,
+                   lower(rb.blocked_during) AS start_at,
+                   upper(rb.blocked_during) AS end_at,
+                   rb.status, rb.reason AS label, NULL::integer AS adults,
+                   NULL::integer AS children
+            FROM public.pns_room_blocks rb
+            JOIN public.pns_rooms r ON r.id = rb.room_id
+            JOIN public.pns_room_types rt ON rt.id = r.room_type_id
+            WHERE rb.blocked_during && tstzrange(:start_at, :end_at, '[)')
+              AND rb.status = 'active'
+              AND (:room_id IS NULL OR rb.room_id = :room_id)
+            UNION ALL
+            SELECT 'maintenance' AS entry_type, r.id, r.id AS room_id, r.room_number,
+                   rt.name AS room_type_name, :start_at AS start_at, :end_at AS end_at,
+                   r.operational_status AS status,
+                   coalesce(nullif(r.maintenance_notes, ''), r.operational_status) AS label,
+                   NULL::integer AS adults, NULL::integer AS children
+            FROM public.pns_rooms r
+            JOIN public.pns_room_types rt ON rt.id = r.room_type_id
+            WHERE (r.operational_status <> 'active' OR NOT r.is_active)
+              AND (:room_id IS NULL OR r.id = :room_id)
+            ORDER BY start_at, room_number, entry_type
+        """), {"start_at": start_at, "end_at": end_at, "room_id": room_id})
+        return {
+            "success": True,
+            "requestId": _request_id(request),
+            "rooms": [dict(row) for row in rooms_result.mappings().all()],
+            "items": [_serialize_row(row) for row in events_result.mappings().all()],
         }
     except Exception as error:
         raise _migration_required(error) from error
@@ -2101,6 +2416,26 @@ async def update_room_reservation_status(
         ):
             await db.rollback()
             raise HTTPException(status_code=409, detail="The room reservation hold has expired.")
+
+        if payload.status == "checked_in":
+            not_ready = await db.execute(text("""
+                SELECT string_agg(DISTINCT r.room_number, ', ')
+                FROM public.pns_room_reservations rr
+                JOIN public.pns_booking_rooms br ON br.id = rr.booking_room_id
+                JOIN public.pns_rooms r ON r.id = rr.room_id
+                WHERE br.booking_id = :booking_id
+                  AND (r.housekeeping_status NOT IN ('clean', 'inspected')
+                       OR r.operational_status <> 'active' OR NOT r.is_active
+                       OR (lower(rr.reserved_during) AT TIME ZONE :tz)::date
+                          > (now() AT TIME ZONE :tz)::date)
+            """), {"booking_id": booking_id, "tz": get_settings().hotel_timezone})
+            rooms_not_ready = not_ready.scalar_one()
+            if rooms_not_ready:
+                await db.rollback()
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Cannot check in yet. Room(s) not ready or arrival is later: {rooms_not_ready}.",
+                )
 
         await db.execute(text("""
             UPDATE public.pns_room_reservations rr
@@ -2301,6 +2636,7 @@ async def list_banquet_reservations(
                    upper(br.reserved_during) AS reserved_end_at,
                    br.expected_guests, br.hold_expires_at, b.id AS booking_id,
                    b.booking_reference, b.status AS booking_status, b.total, b.currency,
+                   b.payment_status, b.payment_method,
                    b.pricing_snapshot -> 'request' ->> 'notes' AS notes,
                    COALESCE(b.pricing_snapshot -> 'request' -> 'additional_services', '[]'::jsonb) AS additional_services,
                    c.full_name, c.email, c.phone, h.name AS hall_name,
@@ -2840,6 +3176,7 @@ async def create_banquet_hall(
             str(row["id"]), "success", _request_id(request)
         )
         await db.commit()
+        ensure_entity_image_folder("banquet", str(row["name"]))
         return {"success": True, "requestId": _request_id(request), "item": dict(row)}
     except IntegrityError as error:
         await db.rollback()
@@ -2954,6 +3291,52 @@ async def archive_banquet_hall(
         return {"success": True, "requestId": _request_id(request), "item": dict(row)}
     except HTTPException:
         raise
+    except Exception as error:
+        await db.rollback()
+        raise _migration_required(error) from error
+
+
+@router.delete("/admin/banquet-halls/{hall_id}")
+async def delete_banquet_hall(
+    hall_id: UUID,
+    db: Database,
+    request: Request,
+    actor: Annotated[AdminContext, Depends(require_permission("banquet.archive"))],
+) -> dict[str, Any]:
+    try:
+        result = await db.execute(
+            text(
+                "DELETE FROM public.pns_banquet_halls "
+                "WHERE id = :id RETURNING id, name"
+            ),
+            {"id": hall_id},
+        )
+        hall = result.mappings().first()
+        if hall is None:
+            raise HTTPException(status_code=404, detail="Banquet hall not found.")
+        await write_audit_event(
+            db, actor.user["id"], "hotel.banquet_hall.delete", "banquet_hall",
+            str(hall_id), "success", _request_id(request)
+        )
+        await db.commit()
+        try:
+            delete_entity_image_folder("banquet", str(hall["name"]))
+        except OSError:
+            logger.exception("Could not remove the deleted banquet image folder (id=%s).", hall_id)
+        return {
+            "success": True,
+            "requestId": _request_id(request),
+            "item": {"id": str(hall_id), "name": hall["name"]},
+        }
+    except HTTPException:
+        await db.rollback()
+        raise
+    except IntegrityError as error:
+        await db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="This banquet hall has related booking data and cannot be deleted. Archive it instead.",
+        ) from error
     except Exception as error:
         await db.rollback()
         raise _migration_required(error) from error

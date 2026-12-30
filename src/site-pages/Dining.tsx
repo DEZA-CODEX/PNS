@@ -8,11 +8,7 @@ import { pauseSmoothScroll, resumeSmoothScroll } from "@/components/SmoothScroll
 import { Footer } from "@/sections/Footer";
 import type { BookingDetails } from "@/home/components/Booking/BookingWidget";
 import { HOTEL_CONTACT } from "@/data/contact";
-import {
-  diningExperiences,
-  type DiningExperience,
-  type DiningMenuOverview,
-} from "@/data/dining";
+import { diningExperiences, type DiningExperience, type DiningMenuOverview } from "@/data/dining";
 import { useDialogAccessibility } from "@/hooks/useDialogAccessibility";
 import { useDiningImageLibrary } from "@/hooks/useDiningImages";
 import { safePublicImageUrl } from "@/lib/utils";
@@ -157,7 +153,10 @@ function DiningMenuDialog({
           <X className="size-5" />
         </button>
         <p className="eyebrow text-gold">{experience.name}</p>
-        <h2 id="dining-menu-dialog-title" className="mt-2 font-display text-3xl text-white sm:text-4xl">
+        <h2
+          id="dining-menu-dialog-title"
+          className="mt-2 font-display text-3xl text-white sm:text-4xl"
+        >
           {menu.title}
         </h2>
         <p className="mt-2 text-xs uppercase tracking-[0.14em] text-white/70">{menu.hours}</p>
@@ -214,7 +213,7 @@ function ExperienceSection({
       className={`dining-experience dining-experience-${experience.tone} ${lightSurface ? "dining-experience-light" : ""} relative overflow-hidden px-6 py-24 lg:px-12 lg:py-36`}
     >
       <div className="mx-auto grid max-w-[1400px] items-center gap-12 lg:grid-cols-[1.05fr_0.95fr] lg:gap-20">
-        <div className={index % 2 ? "lg:order-2" : ""}>
+        <div data-pns-motion="copy" className={index % 2 ? "lg:order-2" : ""}>
           <p className="eyebrow text-gold">
             {String(index + 1).padStart(2, "0")} — {experience.category}
           </p>
@@ -276,7 +275,7 @@ function ExperienceSection({
             </a>
           </p>
         </div>
-        <div className={index % 2 ? "lg:order-1" : ""}>
+        <div data-pns-motion="image" className={index % 2 ? "lg:order-1" : ""}>
           <SpatialGallery experience={experience} images={images} />
         </div>
       </div>
@@ -346,7 +345,7 @@ export function Dining() {
         <section className="dining-hero dark-surface relative overflow-hidden px-6 pb-20 pt-40 lg:px-12 lg:pb-28 lg:pt-52">
           <div className="dining-hero-grid" />
           <div className="mx-auto grid max-w-[1400px] items-center gap-12 lg:grid-cols-[0.8fr_1.2fr]">
-            <div className="relative z-10">
+            <div data-pns-motion="hero" className="relative z-10">
               <p className="eyebrow text-gold">Dining at Nakshatra</p>
               <h1 className="mt-5 max-w-3xl font-display text-[clamp(4rem,10vw,10rem)] leading-[0.78] text-[var(--color-ivory)]">
                 Good evenings <span className="italic text-gold">begin here.</span>
@@ -371,7 +370,7 @@ export function Dining() {
                 </button>
               </div>
             </div>
-            <div className="relative z-10 hidden lg:block">
+            <div data-pns-motion="image" className="relative z-10 hidden lg:block">
               {(() => {
                 const heroExperience =
                   diningExperiences.find((item) => item.id === selectedId) ?? diningExperiences[0]!;

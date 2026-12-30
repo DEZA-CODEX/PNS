@@ -5,6 +5,7 @@ import base64
 import hashlib
 import io
 import json
+from pathlib import Path
 import socket
 from contextlib import asynccontextmanager
 from collections.abc import Iterator
@@ -1564,374 +1565,62 @@ def test_storage_path_is_limited_to_expected_category_prefix() -> None:
         assert getattr(invalid.value, "code", None) == "invalid_storage_path"
 
 
-def test_storage_upload_verifies_bytes_and_public_url(
-    monkeypatch: pytest.MonkeyPatch,
+def test_local_storage_upload_read_and_url(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    settings = Settings(
-        _env_file=None,
-        supabase_url="https://project.supabase.co",
-        supabase_secret_key="test-secret",
-        supabase_storage_bucket="pns-images",
-        supabase_storage_public=True,
-    )
+    settings = Settings(_env_file=None, image_storage_dir=str(tmp_path))
     monkeypatch.setattr(image_storage, "get_settings", lambda: settings)
-    requests: list[tuple[str, str, dict[str, str], bytes | None]] = []
-    stored_bytes = b"verified webp data"
+    path = "uploads/room/vajra/room.webp"
+    content = b"verified webp data"
 
-    async def request(
-        method: str,
-        url: str,
-        *,
-        headers: dict[str, str],
-        content: bytes | None = None,
-        json: dict | None = None,
-    ) -> httpx.Response:
-        requests.append((method, url, headers, content))
-        if method == "POST":
-            return httpx.Response(200)
-        if method == "GET":
-            return httpx.Response(
-                200, headers={"content-type": "image/webp"}, content=stored_bytes
-            )
-        raise AssertionError(f"Unexpected method: {method}")
+    url = asyncio.run(image_storage.upload_object(path, content))
 
-    monkeypatch.setattr(image_storage, "_request", request)
-    url = asyncio.run(
-        image_storage.upload_object("uploads/room/vajra/example.webp", stored_bytes)
-    )
-
-    assert url == "https://project.supabase.co/storage/v1/object/public/pns-images/uploads/room/vajra/example.webp"
-    assert requests[0][0] == "POST"
-    assert requests[0][2]["Content-Type"] == "image/webp"
-    assert requests[0][2]["x-upsert"] == "false"
-    assert requests[0][3] == stored_bytes
-    assert requests[1][0] == "GET"
-    assert requests[1][2]["Authorization"] == "Bearer test-secret"
-    assert requests[2][0] == "GET" and requests[2][2] == {}
+    assert url == "/api/v1/images/file/uploads/room/vajra/room.webp"
+    assert (tmp_path / "uploads" / "room" / "vajra" / "room.webp").read_bytes() == content
+    assert asyncio.run(image_storage.get_object(path)) == content
+    assert asyncio.run(image_storage.resolve_object_url(path)) == url
 
 
-def test_private_storage_image_gets_a_signed_url(
-    monkeypatch: pytest.MonkeyPatch,
+def test_local_storage_rejects_duplicate_upload_without_overwriting(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    settings = Settings(
-        _env_file=None,
-        supabase_url="https://project.supabase.co",
-        supabase_secret_key="test-secret",
-        supabase_storage_bucket="pns-images",
-        supabase_storage_public=False,
-    )
+    settings = Settings(_env_file=None, image_storage_dir=str(tmp_path))
     monkeypatch.setattr(image_storage, "get_settings", lambda: settings)
-    request_data: dict[str, object] = {}
+    path = "uploads/room/vajra/existing.webp"
+    asyncio.run(image_storage.upload_object(path, b"original"))
 
-    async def request(
-        method: str,
-        url: str,
-        *,
-        headers: dict[str, str],
-        content: bytes | None = None,
-        json: dict | None = None,
-    ) -> httpx.Response:
-        request_data.update(method=method, url=url, headers=headers, json=json)
-        return httpx.Response(
-            200,
-            json={"signedURL": "/object/sign/pns-images/uploads/room/vajra/file.webp?token=short-lived"},
-        )
+    with pytest.raises(ImageManagementError) as failed:
+        asyncio.run(image_storage.upload_object(path, b"replacement"))
 
-    monkeypatch.setattr(image_storage, "_request", request)
-    url = asyncio.run(image_storage.resolve_object_url("uploads/room/vajra/file.webp"))
-
-    assert url == "https://project.supabase.co/storage/v1/object/sign/pns-images/uploads/room/vajra/file.webp?token=short-lived"
-    assert request_data["method"] == "POST"
-    assert request_data["json"] == {"expiresIn": 3600}
-    assert request_data["headers"]["Authorization"] == "Bearer test-secret"
+    assert failed.value.code == "storage_error"
+    assert asyncio.run(image_storage.get_object(path)) == b"original"
 
 
-def test_storage_upload_fails_when_object_verification_differs(
-    monkeypatch: pytest.MonkeyPatch,
+def test_local_storage_missing_read_and_delete_are_idempotent(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    settings = Settings(
-        _env_file=None,
-        supabase_url="https://project.supabase.co",
-        supabase_secret_key="test-secret",
-        supabase_storage_bucket="pns-images",
-    )
+    settings = Settings(_env_file=None, image_storage_dir=str(tmp_path))
     monkeypatch.setattr(image_storage, "get_settings", lambda: settings)
-    methods: list[str] = []
+    path = "uploads/room/vajra/missing.webp"
 
-    async def request(
-        method: str,
-        _url: str,
-        *,
-        headers: dict[str, str],
-        content: bytes | None = None,
-        json: dict | None = None,
-    ) -> httpx.Response:
-        methods.append(method)
-        return httpx.Response(200, content=b"different bytes" if method == "GET" else b"")
-
-    monkeypatch.setattr(image_storage, "_request", request)
-    with pytest.raises(Exception) as failed:
-        asyncio.run(
-            image_storage.upload_object(
-                "uploads/room/vajra/example.webp", b"expected bytes"
-            )
-        )
-    assert getattr(failed.value, "code", None) == "storage_verification_failed"
-    assert methods == ["POST", "GET", "DELETE"]
+    assert asyncio.run(image_storage.get_object(path)) is None
+    asyncio.run(image_storage.delete_object(path))
+    asyncio.run(image_storage.upload_object(path, b"image"))
+    asyncio.run(image_storage.delete_object(path))
+    asyncio.run(image_storage.delete_object(path))
+    assert asyncio.run(image_storage.get_object(path)) is None
 
 
-def test_storage_upload_cleans_new_object_when_public_verification_fails(
-    monkeypatch: pytest.MonkeyPatch,
+def test_local_storage_rejects_paths_outside_managed_root(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    settings = Settings(
-        _env_file=None,
-        supabase_url="https://project.supabase.co",
-        supabase_secret_key="test-secret",
-        supabase_storage_bucket="pns-images",
-        supabase_storage_public=True,
-    )
-    monkeypatch.setattr(image_storage, "get_settings", lambda: settings)
-    requests: list[tuple[str, bool]] = []
-
-    async def request(
-        method: str,
-        _url: str,
-        *,
-        headers: dict[str, str],
-        content: bytes | None = None,
-        json: dict | None = None,
-    ) -> httpx.Response:
-        requests.append((method, bool(headers.get("Authorization"))))
-        if method == "POST":
-            return httpx.Response(200)
-        if method == "GET" and headers.get("Authorization"):
-            return httpx.Response(200, content=b"uploaded bytes")
-        if method == "GET":
-            return httpx.Response(
-                200, headers={"content-type": "image/webp"}, content=b"different bytes"
-            )
-        if method == "DELETE":
-            return httpx.Response(204)
-        raise AssertionError(f"Unexpected method: {method}")
-
-    monkeypatch.setattr(image_storage, "_request", request)
-    with pytest.raises(Exception) as failed:
-        asyncio.run(
-            image_storage.upload_object(
-                "uploads/room/vajra/new.webp", b"uploaded bytes"
-            )
-        )
-
-    assert getattr(failed.value, "code", None) == "storage_verification_failed"
-    assert requests == [("POST", True), ("GET", True), ("GET", False), ("DELETE", True)]
-
-
-def test_storage_duplicate_path_failure_does_not_delete_existing_object(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    settings = Settings(
-        _env_file=None,
-        supabase_url="https://project.supabase.co",
-        supabase_secret_key="test-secret",
-        supabase_storage_bucket="pns-images",
-    )
-    monkeypatch.setattr(image_storage, "get_settings", lambda: settings)
-    requests: list[str] = []
-
-    async def request(
-        method: str,
-        _url: str,
-        *,
-        headers: dict[str, str],
-        content: bytes | None = None,
-        json: dict | None = None,
-    ) -> httpx.Response:
-        requests.append(method)
-        return httpx.Response(409)
-
-    monkeypatch.setattr(image_storage, "_request", request)
-    with pytest.raises(Exception) as failed:
-        asyncio.run(
-            image_storage.upload_object(
-                "uploads/room/vajra/existing.webp", b"new image"
-            )
-        )
-
-    assert getattr(failed.value, "code", None) == "storage_error"
-    assert requests == ["POST"]
-
-
-def test_storage_requires_backend_configuration(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(image_storage, "get_settings", lambda: Settings(_env_file=None))
-    with pytest.raises(Exception) as missing:
-        image_storage._storage_settings()
-    assert getattr(missing.value, "code", None) == "storage_not_configured"
-
-
-def test_storage_get_treats_no_such_key_as_missing(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    settings = Settings(
-        _env_file=None,
-        supabase_url="https://project.supabase.co",
-        supabase_secret_key="test-secret",
-        supabase_storage_bucket="pns-images",
-    )
-    monkeypatch.setattr(image_storage, "get_settings", lambda: settings)
-    request_data: dict[str, object] = {}
-
-    async def request(
-        method: str,
-        url: str,
-        *,
-        headers: dict[str, str],
-        content: bytes | None = None,
-        json: dict | None = None,
-    ) -> httpx.Response:
-        request_data.update(
-            method=method, url=url, headers=headers, content=content, json=json
-        )
-        return httpx.Response(
-            400,
-            json={
-                "statusCode": "404",
-                "error": "not_found",
-                "message": "Object not found",
-                "code": "NoSuchKey",
-            },
-        )
-
-    monkeypatch.setattr(image_storage, "_request", request)
-    result = asyncio.run(image_storage.get_object("uploads/room/vajra/missing.webp"))
-
-    assert result is None
-    assert request_data["method"] == "GET"
-
-
-def test_storage_get_does_not_treat_other_bad_requests_as_missing(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    settings = Settings(
-        _env_file=None,
-        supabase_url="https://project.supabase.co",
-        supabase_secret_key="test-secret",
-        supabase_storage_bucket="pns-images",
-    )
+    settings = Settings(_env_file=None, image_storage_dir=str(tmp_path))
     monkeypatch.setattr(image_storage, "get_settings", lambda: settings)
 
-    async def request(
-        method: str,
-        url: str,
-        *,
-        headers: dict[str, str],
-        content: bytes | None = None,
-        json: dict | None = None,
-    ) -> httpx.Response:
-        _ = method, url, headers, content, json
-        return httpx.Response(400, json={"code": "InvalidKey"})
-
-    monkeypatch.setattr(image_storage, "_request", request)
-    with pytest.raises(Exception) as failed:
-        asyncio.run(image_storage.get_object("uploads/room/vajra/file.webp"))
-
-    assert getattr(failed.value, "code", None) == "storage_error"
-
-
-def test_storage_delete_uses_bucket_remove_endpoint(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    settings = Settings(
-        _env_file=None,
-        supabase_url="https://project.supabase.co",
-        supabase_secret_key="test-secret",
-        supabase_storage_bucket="pns-images",
-    )
-    monkeypatch.setattr(image_storage, "get_settings", lambda: settings)
-    request_data: dict[str, object] = {}
-
-    async def request(
-        method: str,
-        url: str,
-        *,
-        headers: dict[str, str],
-        content: bytes | None = None,
-        json: dict | None = None,
-    ) -> httpx.Response:
-        request_data.update(
-            method=method, url=url, headers=headers, content=content, json=json
-        )
-        return httpx.Response(200, json=[])
-
-    monkeypatch.setattr(image_storage, "_request", request)
-    asyncio.run(image_storage.delete_object("uploads/room/vajra/file.webp"))
-
-    assert request_data["method"] == "DELETE"
-    assert request_data["url"] == "https://project.supabase.co/storage/v1/object/pns-images"
-    assert request_data["json"] == {"prefixes": ["uploads/room/vajra/file.webp"]}
-    assert request_data["headers"]["Authorization"] == "Bearer test-secret"
-    assert request_data["headers"]["Content-Type"] == "application/json"
-
-
-def test_storage_delete_treats_no_such_key_as_success(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    settings = Settings(
-        _env_file=None,
-        supabase_url="https://project.supabase.co",
-        supabase_secret_key="test-secret",
-        supabase_storage_bucket="pns-images",
-    )
-    monkeypatch.setattr(image_storage, "get_settings", lambda: settings)
-
-    async def request(
-        method: str,
-        url: str,
-        *,
-        headers: dict[str, str],
-        content: bytes | None = None,
-        json: dict | None = None,
-    ) -> httpx.Response:
-        _ = method, url, headers, content, json
-        return httpx.Response(
-            400,
-            json={"statusCode": "404", "code": "NoSuchKey"},
-        )
-
-    monkeypatch.setattr(image_storage, "_request", request)
-    asyncio.run(image_storage.delete_object("uploads/room/vajra/missing.webp"))
-
-
-def test_storage_delete_rejects_missing_bucket_response(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    settings = Settings(
-        _env_file=None,
-        supabase_url="https://project.supabase.co",
-        supabase_secret_key="test-secret",
-        supabase_storage_bucket="pns-images",
-    )
-    monkeypatch.setattr(image_storage, "get_settings", lambda: settings)
-    request_data: dict[str, object] = {}
-
-    async def request(
-        method: str,
-        url: str,
-        *,
-        headers: dict[str, str],
-        content: bytes | None = None,
-        json: dict | None = None,
-    ) -> httpx.Response:
-        request_data.update(
-            method=method, url=url, headers=headers, content=content, json=json
-        )
-        return httpx.Response(404)
-
-    monkeypatch.setattr(image_storage, "_request", request)
-    with pytest.raises(Exception) as failed:
-        asyncio.run(image_storage.delete_object("uploads/room/vajra/file.webp"))
-
-    assert getattr(failed.value, "code", None) == "storage_error"
-    assert request_data["method"] == "DELETE"
+    for path in ("../outside.webp", "uploads/../outside.webp", r"uploads\room\vajra\file.webp"):
+        with pytest.raises(ImageManagementError) as failed:
+            asyncio.run(image_storage.get_object(path))
+        assert failed.value.code == "invalid_storage_path"
 
 
 def test_storage_image_delete_verifies_object_then_removes_database_record(

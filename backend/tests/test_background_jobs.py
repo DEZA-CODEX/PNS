@@ -19,7 +19,7 @@ from app.core.config import Settings
 from app.services import worker_database
 from app.services.worker_database import _sync_database_url
 from app.tasks.converter_tasks import cleanup_converter_batches, convert_image_batch
-from hotel_management.tasks import expire_hotel_booking_holds
+from hotel_management.tasks import dispatch_hotel_email_outbox, expire_hotel_booking_holds
 from app.tasks.jobs import (
     _invalidate_cached_image_keys,
     celery_connectivity_test,
@@ -42,7 +42,9 @@ def test_celery_uses_json_and_separate_maintenance_queue() -> None:
     assert celery_app.conf.broker_transport_options["global_keyprefix"] == "pns:celery:"
     assert "pns-maintenance" in {queue.name for queue in celery_app.conf.task_queues}
     assert "expire-hotel-booking-holds" in celery_app.conf.beat_schedule
+    assert "dispatch-hotel-email-outbox" in celery_app.conf.beat_schedule
     assert expire_hotel_booking_holds.name == "pns.tasks.expire_hotel_booking_holds"
+    assert dispatch_hotel_email_outbox.name == "pns.tasks.dispatch_hotel_email_outbox"
     assert {
         task.name
         for task in (
@@ -53,6 +55,7 @@ def test_celery_uses_json_and_separate_maintenance_queue() -> None:
             convert_image_batch,
             cleanup_converter_batches,
             expire_hotel_booking_holds,
+            dispatch_hotel_email_outbox,
         )
     }.issubset(celery_app.tasks)
     assert (

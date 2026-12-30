@@ -215,4 +215,7 @@ class FixedWindowRateLimiter:
 login_rate_limiter = LoginRateLimiter()
 public_booking_rate_limiter = FixedWindowRateLimiter("public-booking", maximum=10, window_seconds=900)
 public_quote_rate_limiter = FixedWindowRateLimiter("public-quote", maximum=60, window_seconds=300)
+public_customer_rate_limiter = FixedWindowRateLimiter(
+    "public-customer-verification", maximum=8, window_seconds=900
+)
 converter_rate_limiter = FixedWindowRateLimiter("converter-upload", maximum=10, window_seconds=300)

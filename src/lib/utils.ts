@@ -1,5 +1,6 @@
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
+import { apiResourceUrl } from "@/lib/api-client";
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -10,7 +11,11 @@ export function safePublicImageUrl(url?: string | null): string | null {
   const trimmed = url.trim();
   if (!trimmed) return null;
   if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
-    return trimmed;
+    try {
+      return apiResourceUrl(trimmed);
+    } catch {
+      return trimmed;
+    }
   }
   try {
     const parsed = new URL(trimmed);

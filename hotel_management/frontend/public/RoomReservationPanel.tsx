@@ -9,6 +9,13 @@ import type { PublicRoomType } from "../types/public";
 type Quote = {
   currency: string;
   nights: number;
+  bookingPolicy?: string;
+  nightlyRates: Array<{
+    date: string;
+    unitPrice: number | string;
+    rooms: number;
+    subtotal: number | string;
+  }>;
   breakdown: {
     roomSubtotal: number | string;
     extraAdultCharges: number | string;
@@ -29,7 +36,18 @@ type NoticeResponse = {
   availableRooms?: number;
   bookingReference?: string;
   status?: string;
-  holdExpiresAt?: string;
+  paymentStatus?: string;
+  paymentMethod?: string;
+  checkIn?: string;
+  checkOut?: string;
+  roomType?: string;
+  roomNumbers?: string[];
+  rooms?: number;
+  guests?: { adults: number; children: number };
+  mealPlan?: string;
+  verificationId?: string;
+  customerId?: string;
+  customerAccessToken?: string;
 };
 
 const fieldClass =
@@ -45,17 +63,6 @@ function normalizeTime(time: string | undefined, fallback: "14:00" | "11:00"): s
 
 function hotelDateTime(date: string, time: string | undefined, fallback: "14:00" | "11:00") {
   return `${date}T${normalizeTime(time, fallback)}+05:30`;
-}
-
-function formatDisplayTime(time: string | undefined, fallback: string): string {
-  if (!time || !/^\d{2}:\d{2}/u.test(time.trim())) return fallback;
-  const [hoursStr, minutesStr] = time.trim().split(":");
-  const hours = Number(hoursStr);
-  const minutes = Number(minutesStr);
-  if (!Number.isFinite(hours) || !Number.isFinite(minutes)) return fallback;
-  const period = hours >= 12 ? "PM" : "AM";
-  const twelve = hours % 12 === 0 ? 12 : hours % 12;
-  return `${twelve}:${String(minutes).padStart(2, "0")} ${period}`;
 }
 
 function formatLocalIsoDate(date: Date): string {
@@ -77,6 +84,18 @@ function money(value: number | string, currency: string) {
     currency,
     maximumFractionDigits: 2,
   }).format(Number(value));
+}
+
+function displayBookingDate(value: string | undefined, fallback: string): string {
+  const date = (value ?? fallback).slice(0, 10);
+  const parsed = new Date(`${date}T00:00:00Z`);
+  if (Number.isNaN(parsed.valueOf())) return value ?? fallback;
+  return new Intl.DateTimeFormat("en-IN", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    timeZone: "UTC",
+  }).format(parsed);
 }
 
 export function RoomReservationPanel({
@@ -108,7 +127,6 @@ export function RoomReservationPanel({
     );
   }, [initialRoomId, rawRoomTypes, rooms]);
   const [roomTypeId, setRoomTypeId] = useState(defaultRoomId);
-  const [ratePlanId, setRatePlanId] = useState("");
   const [checkIn, setCheckIn] = useState(details?.checkIn ?? "");
   const [checkOut, setCheckOut] = useState(details?.checkOut ?? "");
   const [adults, setAdults] = useState(details?.adults ?? 2);
@@ -117,9 +135,17 @@ export function RoomReservationPanel({
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
-  const [availableRooms, setAvailableRooms] = useState<number | null>(null);
+  const [consentGiven, setConsentGiven] = useState(false);
+  const [verificationId, setVerificationId] = useState<string | null>(null);
+  const [verificationCode, setVerificationCode] = useState("");
+  const [customerId, setCustomerId] = useState<string | null>(null);
+  const [customerAccessToken, setCustomerAccessToken] = useState<string | null>(null);
+  const [availabilityResult, setAvailabilityResult] = useState<{
+    availableRooms: number;
+    requestedRooms: number;
+  } | null>(null);
   const [quote, setQuote] = useState<Quote | null>(null);
-  const [bookingReference, setBookingReference] = useState<string | null>(null);
+  const [confirmation, setConfirmation] = useState<NoticeResponse | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const idempotencyKey = useRef<string | null>(null);
@@ -131,20 +157,22 @@ export function RoomReservationPanel({
     ? roomTypeId
     : defaultRoomId;
   const selectedRoom = rooms.find((room) => room.id === activeRoomTypeId);
-  const ratePlans = selectedRoom?.rate_plans ?? [];
+  const allRatePlans = selectedRoom?.rate_plans ?? [];
+  // validTo is the last night that the plan covers.
+  const lastNight = checkOut ? addDaysToIsoDate(checkOut, -1) : "";
+  const ratePlans = allRatePlans.filter(
+    (plan) =>
+      (!plan.validFrom || !checkIn || plan.validFrom <= checkIn) &&
+      (!plan.validTo || !lastNight || plan.validTo >= lastNight),
+  );
+  const [ratePlanId, setRatePlanId] = useState("");
   const selectedRatePlan = ratePlans.find((plan) => plan.id === ratePlanId) ?? ratePlans[0];
 
   const stayChanged = () => {
     idempotencyKey.current = null;
-    setAvailableRooms(null);
+    setAvailabilityResult(null);
     setQuote(null);
-    setBookingReference(null);
-    setError(null);
-  };
-
-  const contactChanged = () => {
-    idempotencyKey.current = null;
-    setBookingReference(null);
+    setConfirmation(null);
     setError(null);
   };
 
@@ -158,8 +186,8 @@ export function RoomReservationPanel({
 
   async function checkAvailability(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!activeRoomTypeId || !checkIn || !checkOut || !selectedRatePlan) {
-      setError("Choose a room type, rate, and valid stay dates.");
+    if (!activeRoomTypeId || !checkIn || !checkOut) {
+      setError("Choose a room type and valid stay dates.");
       return;
     }
     if (checkIn < todayIso) {
@@ -172,11 +200,12 @@ export function RoomReservationPanel({
     }
     setBusy(true);
     setError(null);
+    idempotencyKey.current = null;
     setQuote(null);
-    setBookingReference(null);
+    setConfirmation(null);
     try {
-      const checkInAt = hotelDateTime(checkIn, selectedRatePlan.checkInTime, "14:00");
-      const checkOutAt = hotelDateTime(checkOut, selectedRatePlan.checkOutTime, "11:00");
+      const checkInAt = hotelDateTime(checkIn, selectedRatePlan?.checkInTime, "14:00");
+      const checkOutAt = hotelDateTime(checkOut, selectedRatePlan?.checkOutTime, "11:00");
       const params = new URLSearchParams({
         room_type_id: activeRoomTypeId,
         check_in_at: checkInAt,
@@ -188,11 +217,15 @@ export function RoomReservationPanel({
       const availability = await responseBody(
         await apiFetch(`/hotel/public/room-availability?${params}`),
       );
-      setAvailableRooms(availability.availableRooms ?? 0);
+      setAvailabilityResult({
+        availableRooms: availability.availableRooms ?? 0,
+        requestedRooms: roomCount,
+      });
       if (!availability.available) {
         setError("There are not enough rooms for those dates and guests.");
         return;
       }
+      if (!selectedRatePlan) return;
       const quoteResponse = await responseBody(
         await apiFetch("/hotel/public/room-quote", {
           method: "POST",
@@ -217,48 +250,84 @@ export function RoomReservationPanel({
     }
   }
 
-  async function submitReservation() {
-    if (!selectedRatePlan || !quote) return;
-    const trimmedName = fullName.trim();
-    const trimmedPhone = phone.trim();
-    const trimmedEmail = email.trim();
-    if (trimmedName.length < 2) {
-      setError("Please enter your full name (at least 2 characters).");
-      return;
-    }
-    if (trimmedPhone.length < 5) {
-      setError("Please enter a valid contact phone number.");
-      return;
-    }
+  async function beginCustomerRegistration(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
     setBusy(true);
     setError(null);
     try {
-      idempotencyKey.current ??= crypto.randomUUID();
-      const checkInAt = hotelDateTime(checkIn, selectedRatePlan.checkInTime, "14:00");
-      const checkOutAt = hotelDateTime(checkOut, selectedRatePlan.checkOutTime, "11:00");
-      const response = await apiFetch("/hotel/public/room-reservations", {
+      const response = await apiFetch("/hotel/public/customers", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Idempotency-Key": idempotencyKey.current,
-        },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          full_name: trimmedName,
-          email: trimmedEmail || null,
-          phone: trimmedPhone,
-          room_type_id: activeRoomTypeId,
-          rate_plan_id: selectedRatePlan.id,
-          check_in_at: checkInAt,
-          check_out_at: checkOutAt,
-          adults,
-          children,
-          rooms: roomCount,
-          meal_plan: selectedRatePlan.mealPlan,
+          full_name: fullName.trim(),
+          email: email.trim().toLowerCase(),
+          phone: phone.trim(),
+          consent_given: consentGiven,
         }),
       });
       const result = await responseBody(response);
-      setBookingReference(result.bookingReference ?? null);
-      setAvailableRooms(null);
+      setVerificationId(result.verificationId ?? null);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Verification could not be started.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function verifyCustomerEmail(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!verificationId) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const response = await apiFetch("/hotel/public/customers/verify-email", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ verification_id: verificationId, code: verificationCode }),
+      });
+      const result = await responseBody(response);
+      setCustomerId(result.customerId ?? null);
+      setCustomerAccessToken(result.customerAccessToken ?? null);
+      setVerificationId(null);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Email verification failed.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function submitReservation() {
+    if (!selectedRatePlan || !quote || !customerId || !customerAccessToken) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const requestKey = (idempotencyKey.current ??= crypto.randomUUID());
+      const guestsByRoom = Array.from({ length: roomCount }, (_, index) => ({
+        adults: Math.floor(adults / roomCount) + (index < adults % roomCount ? 1 : 0),
+        children: Math.floor(children / roomCount) + (index < children % roomCount ? 1 : 0),
+      }));
+      const response = await apiFetch("/hotel/public/bookings", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          customer_id: customerId,
+          customer_access_token: customerAccessToken,
+          room_type_id: activeRoomTypeId,
+          rate_plan_id: selectedRatePlan.id,
+          check_in: checkIn,
+          check_out: checkOut,
+          rooms: guestsByRoom,
+          meal_plan: selectedRatePlan.mealPlan,
+          payment_method: "pay_at_hotel",
+          idempotency_key: requestKey,
+          expected_total: quote.breakdown.total,
+        }),
+      });
+      const result = await responseBody(response);
+      setConfirmation(result);
+      setAvailabilityResult(null);
     } catch (reason) {
       setError(
         reason instanceof Error ? reason.message : "The reservation could not be submitted.",
@@ -309,17 +378,192 @@ export function RoomReservationPanel({
           </button>
         </div>
 
-        {bookingReference ? (
+        {confirmation ? (
           <div
             className="mt-7 rounded-xl border border-emerald-300/40 bg-emerald-900/20 p-5"
             role="status"
           >
-            <h3 className="text-lg font-semibold">Reservation hold created</h3>
-            <p className="mt-2 text-sm text-white/80">
-              Reference <strong>{bookingReference}</strong>. The hotel team will confirm your
-              booking.
+            <h3 className="text-lg font-semibold">Booking confirmed</h3>
+            <p className="mt-2 text-sm text-white/80">Your reservation has been created.</p>
+            <dl className="mt-4 grid gap-3 text-sm sm:grid-cols-2">
+              <div>
+                <dt className="text-white/60">Booking reference</dt>
+                <dd className="font-semibold">{confirmation.bookingReference}</dd>
+              </div>
+              <div>
+                <dt className="text-white/60">Room type</dt>
+                <dd>{confirmation.roomType ?? selectedRoom?.name}</dd>
+              </div>
+              <div>
+                <dt className="text-white/60">Check-in</dt>
+                <dd>{displayBookingDate(confirmation.checkIn, checkIn)}</dd>
+              </div>
+              <div>
+                <dt className="text-white/60">Check-out</dt>
+                <dd>{displayBookingDate(confirmation.checkOut, checkOut)}</dd>
+              </div>
+              <div>
+                <dt className="text-white/60">Rooms</dt>
+                <dd>{confirmation.rooms ?? roomCount}</dd>
+              </div>
+              <div>
+                <dt className="text-white/60">Guests</dt>
+                <dd>
+                  {confirmation.guests?.adults ?? adults} adults ·{" "}
+                  {confirmation.guests?.children ?? children} children
+                </dd>
+              </div>
+              <div>
+                <dt className="text-white/60">Meal plan</dt>
+                <dd>{confirmation.mealPlan ?? selectedRatePlan?.mealPlan ?? "—"}</dd>
+              </div>
+              <div>
+                <dt className="text-white/60">Allocated rooms</dt>
+                <dd>{confirmation.roomNumbers?.join(", ") || "Assigned"}</dd>
+              </div>
+              <div>
+                <dt className="text-white/60">Total payable</dt>
+                <dd>
+                  {confirmation.quote
+                    ? money(confirmation.quote.breakdown.total, confirmation.quote.currency)
+                    : "—"}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-white/60">Payment</dt>
+                <dd>Pay at hotel · Unpaid</dd>
+              </div>
+            </dl>
+            <p className="mt-4 text-sm text-white/75">
+              A booking confirmation email has been queued for {email}.
             </p>
           </div>
+        ) : !customerId || !customerAccessToken ? (
+          <section className="mt-7 space-y-5">
+            {verificationId ? (
+              <form onSubmit={(event) => void verifyCustomerEmail(event)} className="space-y-4">
+                <div>
+                  <h3 className="text-lg font-semibold">Verify your email</h3>
+                  <p className="mt-1 text-sm text-white/70">
+                    Enter the six digit code sent to {email}.
+                  </p>
+                </div>
+                <label className="block text-sm">
+                  Verification code
+                  <input
+                    required
+                    inputMode="numeric"
+                    pattern="[0-9]{6}"
+                    minLength={6}
+                    maxLength={6}
+                    autoComplete="one-time-code"
+                    value={verificationCode}
+                    onChange={(event) =>
+                      setVerificationCode(event.target.value.replace(/[^0-9]/gu, "").slice(0, 6))
+                    }
+                    className={fieldClass}
+                  />
+                </label>
+                {error ? (
+                  <p
+                    role="alert"
+                    className="rounded-lg border border-red-300/50 px-4 py-3 text-sm text-red-100"
+                  >
+                    {error}
+                  </p>
+                ) : null}
+                <button
+                  type="submit"
+                  disabled={busy || verificationCode.length !== 6}
+                  className="rounded-lg bg-[#cda95c] px-5 py-3 text-sm font-semibold text-[#051838] disabled:opacity-50"
+                >
+                  {busy ? "Verifying..." : "Verify email and continue"}
+                </button>
+              </form>
+            ) : (
+              <form
+                onSubmit={(event) => void beginCustomerRegistration(event)}
+                className="space-y-4"
+              >
+                <div>
+                  <p className="text-xs uppercase tracking-[0.16em] text-[#cda95c]">Step 1</p>
+                  <h3 className="mt-1 text-lg font-semibold">Your details</h3>
+                  <p className="mt-1 text-sm text-white/70">
+                    We’ll save your customer profile separately so you can use it for future
+                    reservations.
+                  </p>
+                </div>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <label className="text-sm">
+                    Full name
+                    <input
+                      required
+                      minLength={2}
+                      maxLength={150}
+                      autoComplete="name"
+                      value={fullName}
+                      onChange={(event) => setFullName(event.target.value)}
+                      className={fieldClass}
+                    />
+                  </label>
+                  <label className="text-sm">
+                    Email address
+                    <input
+                      required
+                      type="email"
+                      maxLength={254}
+                      autoComplete="email"
+                      value={email}
+                      onChange={(event) => setEmail(event.target.value)}
+                      className={fieldClass}
+                    />
+                  </label>
+                  <label className="text-sm sm:col-span-2">
+                    Mobile number with country code
+                    <input
+                      required
+                      type="tel"
+                      inputMode="tel"
+                      pattern="\+[1-9][0-9]{7,14}"
+                      placeholder="+919876543210"
+                      autoComplete="tel"
+                      value={phone}
+                      onChange={(event) => setPhone(event.target.value.replace(/\s/gu, ""))}
+                      className={fieldClass}
+                    />
+                  </label>
+                </div>
+                <label className="flex items-start gap-3 text-sm text-white/80">
+                  <input
+                    required
+                    type="checkbox"
+                    checked={consentGiven}
+                    onChange={(event) => setConsentGiven(event.target.checked)}
+                    className="mt-1 accent-[#cda95c]"
+                  />
+                  <span>
+                    I consent to PNS Hotel Nakshatra collecting and processing these details to
+                    manage my reservation.
+                  </span>
+                </label>
+                {error ? (
+                  <p
+                    role="alert"
+                    className="rounded-lg border border-red-300/50 px-4 py-3 text-sm text-red-100"
+                  >
+                    {error}
+                  </p>
+                ) : null}
+                <button
+                  type="submit"
+                  disabled={busy || !consentGiven}
+                  className="rounded-lg bg-[#cda95c] px-5 py-3 text-sm font-semibold text-[#051838] disabled:opacity-50"
+                >
+                  {busy ? "Sending code..." : "Continue to email verification"}
+                </button>
+              </form>
+            )}
+          </section>
         ) : catalogLoading ? (
           <p
             role="status"
@@ -349,31 +593,12 @@ export function RoomReservationPanel({
                   onChange={(event) => {
                     stayChanged();
                     setRoomTypeId(event.target.value);
-                    setRatePlanId("");
                   }}
                   className={fieldClass}
                 >
                   {rooms.map((room) => (
                     <option key={room.id} value={room.id}>
                       {room.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="text-sm">
-                Rate plan
-                <select
-                  required
-                  value={selectedRatePlan?.id ?? ""}
-                  onChange={(event) => {
-                    stayChanged();
-                    setRatePlanId(event.target.value);
-                  }}
-                  className={fieldClass}
-                >
-                  {ratePlans.map((plan) => (
-                    <option key={plan.id} value={plan.id}>
-                      {plan.name} · {money(plan.basePrice, plan.currency)} / night
                     </option>
                   ))}
                 </select>
@@ -455,100 +680,114 @@ export function RoomReservationPanel({
                   className={fieldClass}
                 />
               </label>
-              <p className="self-end pb-3 text-xs text-white/60">
-                Check-in {formatDisplayTime(selectedRatePlan?.checkInTime, "2:00 PM")} · Check-out{" "}
-                {formatDisplayTime(selectedRatePlan?.checkOutTime, "11:00 AM")} IST
-              </p>
             </div>
 
-            {availableRooms !== null ? (
+            {ratePlans.length > 1 ? (
+              <label className="block text-sm">
+                Rate plan
+                <select
+                  value={selectedRatePlan?.id ?? ""}
+                  onChange={(event) => {
+                    stayChanged();
+                    setRatePlanId(event.target.value);
+                  }}
+                  className={fieldClass}
+                >
+                  {ratePlans.map((plan) => (
+                    <option key={plan.id} value={plan.id}>
+                      {plan.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
+            {availabilityResult !== null ? (
               <p
                 className="rounded-lg border border-[#cda95c]/40 px-4 py-3 text-sm text-[#f2d89a]"
                 role="status"
               >
-                {availableRooms} room(s) available for these dates.
+                {availabilityResult.availableRooms >= availabilityResult.requestedRooms ? (
+                  <>
+                    {availabilityResult.requestedRooms} requested room
+                    {availabilityResult.requestedRooms === 1 ? " is" : "s are"} available for these
+                    dates.
+                    {availabilityResult.availableRooms > availabilityResult.requestedRooms
+                      ? ` ${availabilityResult.availableRooms} rooms are open in total.`
+                      : ""}
+                  </>
+                ) : (
+                  `Only ${availabilityResult.availableRooms} ${availabilityResult.availableRooms === 1 ? "room is" : "rooms are"} available; you requested ${availabilityResult.requestedRooms}.`
+                )}
               </p>
             ) : null}
             {quote ? (
-              <section
-                className="rounded-xl border border-white/20 bg-white/5 p-4"
-                aria-label="Price breakdown"
-              >
-                <h3 className="font-semibold">Estimated total · {quote.nights} night(s)</h3>
-                <dl className="mt-3 space-y-1.5 text-sm text-white/75">
-                  <div className="flex justify-between gap-3">
-                    <dt>Rooms</dt>
-                    <dd>{money(quote.breakdown.roomSubtotal, quote.currency)}</dd>
+              <>
+                <section
+                  className="rounded-xl border border-white/20 bg-white/5 p-4"
+                  aria-label="Price breakdown"
+                >
+                  <h3 className="font-semibold">Estimated total · {quote.nights} night(s)</h3>
+                  <dl className="mt-3 space-y-1.5 text-sm text-white/75">
+                    <div className="flex justify-between gap-3">
+                      <dt>Rooms</dt>
+                      <dd>{money(quote.breakdown.roomSubtotal, quote.currency)}</dd>
+                    </div>
+                    <div className="flex justify-between gap-3">
+                      <dt>Extra adult charges</dt>
+                      <dd>{money(quote.breakdown.extraAdultCharges, quote.currency)}</dd>
+                    </div>
+                    <div className="flex justify-between gap-3">
+                      <dt>Extra child charges</dt>
+                      <dd>{money(quote.breakdown.extraChildCharges, quote.currency)}</dd>
+                    </div>
+                    <div className="flex justify-between gap-3">
+                      <dt>Food charges</dt>
+                      <dd>{money(quote.breakdown.foodCharges, quote.currency)}</dd>
+                    </div>
+                    <div className="flex justify-between gap-3">
+                      <dt>
+                        Tax
+                        {quote.breakdown.taxPercent == null
+                          ? ""
+                          : ` (${quote.breakdown.taxPercent}%)`}
+                      </dt>
+                      <dd>{money(quote.breakdown.tax, quote.currency)}</dd>
+                    </div>
+                    <div className="flex justify-between gap-3 border-t border-white/20 pt-2 text-base font-semibold text-white">
+                      <dt>Total</dt>
+                      <dd>{money(quote.breakdown.total, quote.currency)}</dd>
+                    </div>
+                  </dl>
+                  <div className="mt-4 border-t border-white/20 pt-3">
+                    <h4 className="text-sm font-semibold">Nightly rates</h4>
+                    <ul className="mt-2 space-y-1 text-sm text-white/75">
+                      {quote.nightlyRates.map((night) => (
+                        <li
+                          key={night.date}
+                          className="flex flex-wrap justify-between gap-x-4 gap-y-1"
+                        >
+                          <span>
+                            {displayBookingDate(night.date, night.date)} ·{" "}
+                            {money(night.unitPrice, quote.currency)} × {night.rooms} room(s)
+                          </span>
+                          <span>{money(night.subtotal, quote.currency)}</span>
+                        </li>
+                      ))}
+                    </ul>
                   </div>
-                  <div className="flex justify-between gap-3">
-                    <dt>Extra adult charges</dt>
-                    <dd>{money(quote.breakdown.extraAdultCharges, quote.currency)}</dd>
-                  </div>
-                  <div className="flex justify-between gap-3">
-                    <dt>Extra child charges</dt>
-                    <dd>{money(quote.breakdown.extraChildCharges, quote.currency)}</dd>
-                  </div>
-                  <div className="flex justify-between gap-3">
-                    <dt>Food charges</dt>
-                    <dd>{money(quote.breakdown.foodCharges, quote.currency)}</dd>
-                  </div>
-                  <div className="flex justify-between gap-3">
-                    <dt>Tax ({quote.breakdown.taxPercent}%)</dt>
-                    <dd>{money(quote.breakdown.tax, quote.currency)}</dd>
-                  </div>
-                  <div className="flex justify-between gap-3 border-t border-white/20 pt-2 text-base font-semibold text-white">
-                    <dt>Total</dt>
-                    <dd>{money(quote.breakdown.total, quote.currency)}</dd>
-                  </div>
-                </dl>
-              </section>
+                </section>
+                <section className="rounded-xl border border-white/20 bg-white/5 p-4">
+                  <h3 className="font-semibold">Booking policy</h3>
+                  <p className="mt-2 whitespace-pre-wrap text-sm text-white/75">
+                    {quote.bookingPolicy?.trim() ||
+                      "No additional policy is configured for this rate plan. Contact the hotel for current terms."}
+                  </p>
+                </section>
+              </>
             ) : null}
-            {quote ? (
-              <div className="grid gap-4 sm:grid-cols-3">
-                <label className="text-sm">
-                  Full name
-                  <input
-                    required
-                    minLength={2}
-                    maxLength={160}
-                    value={fullName}
-                    onChange={(event) => {
-                      contactChanged();
-                      setFullName(event.target.value);
-                    }}
-                    className={fieldClass}
-                  />
-                </label>
-                <label className="text-sm">
-                  Phone
-                  <input
-                    required
-                    minLength={5}
-                    maxLength={40}
-                    type="tel"
-                    value={phone}
-                    onChange={(event) => {
-                      contactChanged();
-                      setPhone(event.target.value);
-                    }}
-                    className={fieldClass}
-                  />
-                </label>
-                <label className="text-sm">
-                  Email (optional)
-                  <input
-                    maxLength={254}
-                    type="email"
-                    value={email}
-                    onChange={(event) => {
-                      contactChanged();
-                      setEmail(event.target.value);
-                    }}
-                    className={fieldClass}
-                  />
-                </label>
-              </div>
-            ) : null}
+            <p className="text-sm text-white/70">
+              Booking for {fullName} ({email} · email verified).
+            </p>
             {error ? (
               <p
                 role="alert"
@@ -560,25 +799,35 @@ export function RoomReservationPanel({
             <div className="flex flex-wrap gap-3">
               <button
                 type="submit"
-                disabled={busy || ratePlans.length === 0}
+                disabled={busy}
                 className="rounded-lg bg-[#cda95c] px-5 py-3 text-sm font-semibold text-[#051838] disabled:opacity-50"
               >
-                {busy ? "Checking..." : "Check availability and price"}
+                {busy
+                  ? "Checking..."
+                  : ratePlans.length > 0
+                    ? "Check availability and price"
+                    : "Check availability"}
               </button>
               {quote ? (
                 <button
                   type="button"
-                  disabled={busy || fullName.trim().length < 2 || phone.trim().length < 5}
+                  disabled={
+                    busy ||
+                    !availabilityResult ||
+                    availabilityResult.availableRooms < roomCount ||
+                    !quote
+                  }
                   onClick={() => void submitReservation()}
                   className="rounded-lg border border-white/35 px-5 py-3 text-sm disabled:opacity-50"
                 >
-                  {busy ? "Submitting..." : "Request reservation"}
+                  {busy ? "Processing reservation..." : "Book Now"}
                 </button>
               ) : null}
             </div>
             {ratePlans.length === 0 ? (
               <p className="text-sm text-amber-200">
-                No public rates are configured for this room type.
+                No public rates are configured. You can still check availability; pricing and
+                reservations require a rate plan.
               </p>
             ) : null}
           </form>

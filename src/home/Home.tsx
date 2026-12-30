@@ -1,11 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useState } from "react";
+import styles from "./HomeTheme.module.css";
 import { Navbar } from "@/components/Navbar";
 import { BookingPanel } from "@/components/BookingPanel";
 import { ContactPanel } from "@/components/ContactPanel";
 import { Footer } from "@/sections/Footer";
-import { setupHomeAnimations } from "@/home/animations/homeAnimations";
 import { Hero } from "@/home/components/Hero/Hero";
 import type { BookingDetails } from "@/home/components/Booking/BookingWidget";
 import { AboutPreview } from "@/home/components/About/AboutPreview";
@@ -31,7 +31,6 @@ export function Home({ contactOpen = false }: { contactOpen?: boolean }) {
     travelingForWork: false,
     travelingWithPets: false,
   });
-  const root = useRef<HTMLElement>(null);
   const openBooking = useCallback((details?: BookingDetails, roomId?: string) => {
     if (details && Array.isArray(details.roomTypes)) {
       setBookingDetails(details);
@@ -42,23 +41,20 @@ export function Home({ contactOpen = false }: { contactOpen?: boolean }) {
   const handleBookClick = useCallback(() => {
     openBooking();
   }, [openBooking]);
-  useEffect(() => {
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    const cleanup = root.current ? setupHomeAnimations(root.current) : undefined;
-    return () => {
-      cleanup?.();
-    };
-  }, []);
   return (
     <>
-      <Navbar onBook={handleBookClick} />
-      <main ref={root} className="readable-content relative">
+      <div className={styles["header"]}>
+        <Navbar onBook={handleBookClick} />
+      </div>
+      <main className="readable-content relative">
         <Hero onBook={openBooking} />
-        <AboutPreview />
-        <RoomsPreview onBook={openBooking} />
-        <DiningPreview />
         <Amenities />
-        <Experience />
+        <RoomsPreview onBook={openBooking} />
+        <AboutPreview />
+        <DiningPreview />
+        <div className={styles["darkSection"]}>
+          <Experience />
+        </div>
         <GalleryPreview />
         <Testimonials />
         <LocationPreview />

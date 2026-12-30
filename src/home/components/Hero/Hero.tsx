@@ -1,146 +1,286 @@
+"use client";
+
 import { useEffect, useRef, useState } from "react";
-import gsap from "gsap";
-import heroTitleGraphic from "../../../../Untitled-1.webp";
-import { HeroBackdrop } from "@/components/HeroBackdrop";
+import Image from "next/image";
+import { ArrowDown, ArrowRight } from "lucide-react";
+import { heroHotelImage } from "@/data/imageManifest";
 import { useHeroImages } from "@/hooks/useHeroImages";
-import type { BookingDetails } from "@/home/components/Booking/BookingWidget";
-import { BookingWidget } from "@/home/components/Booking/BookingWidget";
+import { smoothScrollTo } from "@/components/SmoothScroll";
+import { BookingWidget, type BookingDetails } from "@/home/components/Booking/BookingWidget";
+import styles from "./Walkthrough.module.css";
 
-export function Hero({
-  ready = true,
-  onBook,
-}: {
-  ready?: boolean;
-  onBook: (details?: BookingDetails) => void;
-}) {
-  const cardSlides = useHeroImages("hero_container");
+const stops = [0, 0.55, 1] as const;
+const scenes = [
+  {
+    title: "An extraordinary arrival.",
+    description:
+      "Discover Hotel PNS Nakshatra, where grandeur meets grace in the heart of Vellore.",
+    action: "Enter the hotel",
+    label: "Arrival",
+    photoLabel: "Hotel exterior",
+  },
+  {
+    title: "Step into the experience.",
+    description:
+      "A warm welcome awaits in our light-filled lobby, with inviting spaces to pause and unwind.",
+    action: "Explore the room",
+    label: "Lobby",
+    photoLabel: "Hotel lobby",
+  },
+  {
+    title: "A stay to remember.",
+    description: "Relax, recharge and discover the comfort of our guest rooms.",
+    action: "Book your stay",
+    label: "The stay",
+    photoLabel: "Guest room",
+  },
+] as const;
+
+function clamp(value: number) {
+  return Math.max(0, Math.min(1, value));
+}
+
+function ease(value: number) {
+  const t = clamp(value);
+  return t * t * (3 - 2 * t);
+}
+
+export function Hero({ onBook }: { onBook: (details?: BookingDetails) => void }) {
   const root = useRef<HTMLElement>(null);
-  const image = useRef<HTMLDivElement>(null);
-  const [cardIndex, setCardIndex] = useState(0);
-
-  useEffect(() => {
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches || cardSlides.length < 2) {
-      return;
-    }
-    const id = window.setInterval(() => {
-      setCardIndex((index) => (index + 1) % cardSlides.length);
-    }, 4200);
-    return () => window.clearInterval(id);
-  }, [cardSlides.length]);
-
-  useEffect(() => {
-    if (!ready || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    const ctx = gsap.context(() => {
-      const tl = gsap.timeline({ defaults: { ease: "power3.out" } });
-      const lines = root.current?.querySelectorAll("[data-hero-line]");
-      const fades = root.current?.querySelectorAll("[data-hero-fade]");
-      const heroImage = root.current?.querySelector("[data-hero-image]");
-      if (lines?.length) {
-        tl.from(lines, { yPercent: 120, opacity: 0, duration: 1.2, stagger: 0.12 });
-      }
-      if (fades?.length) {
-        tl.from(fades, { y: 24, opacity: 0, duration: 0.9, stagger: 0.12 }, 0.7);
-      }
-      if (heroImage) {
-        tl.from(heroImage, { scale: 1.15, opacity: 0, duration: 1.6 }, 0.1);
-      }
-    }, root);
-    return () => ctx.revert();
-  }, [ready]);
+  const stage = useRef<HTMLDivElement>(null);
+  const layers = useRef<Array<HTMLDivElement | null>>([]);
+  const booking = useRef<HTMLDivElement>(null);
+  const [index, setIndex] = useState(0);
+  const exteriorImages = useHeroImages("hero_background");
+  const interiorImages = useHeroImages("hero_container");
+  const exterior =
+    exteriorImages.find((slide) => slide.src.includes("hero-hotel"))?.src ??
+    (heroHotelImage.src.startsWith("data:")
+      ? "/asset-images/hero-bg/hero-hotel.jpg"
+      : heroHotelImage.src);
+  const lobby = "/asset-images/hero-bg/Screenshot 2026-10-15 184715.png";
+  const room = interiorImages[0]?.src ?? "/asset-images/rooms/arohana/room-deluxe.jpg";
+  const photos = [exterior, lobby, room];
+  const active = scenes[index] ?? scenes[0];
 
   useEffect(() => {
     const section = root.current;
-    const el = image.current;
-    if (!section || !el || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const sticky = stage.current;
+    if (!section || !sticky) return;
+    let visible = true;
+    let frame = 0;
+    let target = 0;
+    let progress = 0;
+    let previousTime = 0;
+    let previousIndex = -1;
+    const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
-    const rotateXTo = gsap.quickTo(el, "rotationX", { duration: 0.7, ease: "power2.out" });
-    const rotateYTo = gsap.quickTo(el, "rotationY", { duration: 0.7, ease: "power2.out" });
-    let isVisible = true;
+    function schedule() {
+      if (visible && !frame) frame = window.requestAnimationFrame(tick);
+    }
+
+    function updateTarget() {
+      target = clamp(
+        -section!.getBoundingClientRect().top /
+          Math.max(1, section!.offsetHeight - sticky!.offsetHeight),
+      );
+      schedule();
+    }
+
+    function tick(now: number) {
+      frame = 0;
+      if (!visible) return;
+      const dt = previousTime ? Math.max(1, Math.min(250, now - previousTime)) : 16;
+      previousTime = now;
+      progress = motion.matches
+        ? target
+        : progress + (target - progress) * (1 - Math.exp(-dt / 85));
+      if (Math.abs(target - progress) < 0.001) progress = target;
+
+      const firstCut = ease((progress - 0.34) / 0.14);
+      const secondCut = ease((progress - 0.68) / 0.15);
+      const opacity = motion.matches
+        ? [
+            progress < 0.41 ? 1 : 0,
+            progress >= 0.41 && progress < 0.755 ? 1 : 0,
+            progress >= 0.755 ? 1 : 0,
+          ]
+        : [1 - firstCut, firstCut * (1 - secondCut), secondCut];
+      const movement = [
+        clamp(progress / 0.48),
+        clamp((progress - 0.34) / 0.49),
+        clamp((progress - 0.68) / 0.32),
+      ];
+
+      layers.current.forEach((layer, i) => {
+        if (!layer) return;
+        const amount = movement[i] ?? 0;
+        const alpha = opacity[i] ?? 0;
+        layer.style.opacity = String(alpha);
+        if (motion.matches) {
+          layer.style.transform = "scale(1.025)";
+        } else {
+          // Perspective and dolly-like camera motion applied to the genuine photograph,
+          // not a synthetic building, rendered room or invented floor plan.
+          const x = i === 0 ? -amount * 2.4 : i === 1 ? (1 - amount) * 2.2 : -amount * 1.5;
+          const y = i === 0 ? amount * 1.4 : -amount * 0.7;
+          const z = i === 0 ? amount * 190 : amount * 135;
+          const angle = (i === 0 ? -1 : 1) * amount * 2.4;
+          layer.style.transform =
+            "translate3d(" + x + "%," + y + "%," + z + "px) rotateY(" + angle + "deg) scale(1.06)";
+        }
+      });
+      const next = progress < 0.41 ? 0 : progress < 0.755 ? 1 : 2;
+      if (previousIndex !== next) {
+        previousIndex = next;
+        setIndex(next);
+      }
+      if (progress !== target) schedule();
+      else previousTime = 0;
+    }
 
     const observer = new IntersectionObserver(
-      (entries) => {
-        isVisible = entries[0]?.isIntersecting ?? false;
+      ([entry]) => {
+        visible = entry?.isIntersecting ?? false;
+        if (visible) updateTarget();
+        else if (frame) {
+          window.cancelAnimationFrame(frame);
+          frame = 0;
+          previousTime = 0;
+        }
       },
-      { threshold: 0 },
+      { rootMargin: "100px" },
     );
-    observer.observe(section);
 
-    const onMove = (e: PointerEvent) => {
-      if (!isVisible || e.pointerType !== "mouse") return;
-      rotateXTo((e.clientY / window.innerHeight - 0.5) * -7);
-      rotateYTo((e.clientX / window.innerWidth - 0.5) * 9);
-    };
-    window.addEventListener("pointermove", onMove, { passive: true });
+    sticky.setAttribute("data-walkthrough-ready", "true");
+    observer.observe(section);
+    const resize = new ResizeObserver(updateTarget);
+    resize.observe(sticky);
+    window.addEventListener("scroll", updateTarget, { passive: true });
+    window.addEventListener("resize", updateTarget, { passive: true });
+    motion.addEventListener("change", updateTarget);
+    updateTarget();
+
     return () => {
+      if (frame) window.cancelAnimationFrame(frame);
+      sticky.removeAttribute("data-walkthrough-ready");
       observer.disconnect();
-      window.removeEventListener("pointermove", onMove);
+      resize.disconnect();
+      window.removeEventListener("scroll", updateTarget);
+      window.removeEventListener("resize", updateTarget);
+      motion.removeEventListener("change", updateTarget);
     };
   }, []);
 
-  const safeCardIndex = cardSlides.length > 0 ? cardIndex % cardSlides.length : 0;
+  function goTo(stop: number) {
+    const section = root.current;
+    const sticky = stage.current;
+    if (!section || !sticky) return;
+    const offset = section.getBoundingClientRect().top + window.scrollY;
+    smoothScrollTo(offset + (section.offsetHeight - sticky.offsetHeight) * (stops[stop] ?? 0));
+  }
+
+  function skipToBooking() {
+    if (!booking.current) return;
+    if (window.matchMedia("(min-width: 1024px)").matches && root.current) {
+      smoothScrollTo(root.current.getBoundingClientRect().top + window.scrollY);
+    } else {
+      smoothScrollTo(booking.current.getBoundingClientRect().top + window.scrollY, -85);
+    }
+  }
 
   return (
-    <section
-      ref={root}
-      id="top"
-      className="dark-surface relative flex min-h-screen items-center overflow-hidden pb-[clamp(3rem,8vh,7rem)] pt-[clamp(7rem,14vh,10rem)]"
-    >
-      <div className="absolute inset-0 -z-10">
-        <HeroBackdrop />
-      </div>
-
-      <div className="mx-auto w-full max-w-[1440px] px-5 lg:px-10">
-        <div className="grid grid-cols-1 items-end gap-[clamp(2.5rem,6vw,5rem)] lg:grid-cols-[0.9fr_1.1fr]">
-          <div className="relative z-10 pb-4 text-left lg:pb-16">
-            <img
-              src={heroTitleGraphic.src}
-              alt=""
-              width={500}
-              height={450}
-              fetchPriority="high"
-              decoding="async"
-              className="w-full max-w-[760px] object-contain drop-shadow-[0_14px_30px_rgba(5,14,35,0.24)]"
-            />
-            <h1 className="sr-only">Where Grandeur meets Grace</h1>
+    <div className={styles["heroWrap"]}>
+      <section id="top" ref={root} className={styles["journey"]} aria-label="Hotel walkthrough">
+        <div ref={stage} className={styles["stage"]} data-stage={index}>
+          <div className={styles["visual"]} aria-hidden="true">
+            {photos.map((photo, i) => (
+              <div
+                key={photo}
+                ref={(node) => {
+                  layers.current[i] = node;
+                }}
+                className={styles["film"]}
+                data-photo-scene={i}
+                style={{ opacity: i === 0 ? 1 : 0 }}
+              >
+                <Image
+                  src={photo}
+                  alt=""
+                  fill
+                  sizes="(max-width: 800px) 800px, 100vw"
+                  quality={75}
+                  loading={i === 0 ? "eager" : "lazy"}
+                  fetchPriority={i === 0 ? "high" : "auto"}
+                  className={styles["filmImage"]}
+                  style={{ objectPosition: i === 0 ? "60% 55%" : i === 1 ? "62% 50%" : "60% 53%" }}
+                />
+              </div>
+            ))}
           </div>
-
-          <div className="relative [perspective:1200px]">
-            <div
-              ref={image}
-              data-hero-image
-              className="relative overflow-hidden rounded-[1.5rem] border border-cream/20 shadow-[var(--shadow-cinema)] [transform-style:preserve-3d]"
-            >
-              <div className="relative h-[clamp(24rem,64vh,48rem)] w-full">
-                {cardSlides.map((slide, i) => (
-                  <img
-                    key={slide.src}
-                    src={slide.src}
-                    alt={slide.alt}
-                    width={912}
-                    height={1408}
-                    loading={i === 0 ? "eager" : "lazy"}
-                    fetchPriority={i === 0 ? "high" : "auto"}
-                    decoding="async"
-                    className={`absolute inset-0 size-full object-cover transition-all duration-[1500ms] ease-out ${i === safeCardIndex ? "opacity-100 scale-100 [clip-path:inset(0_0_0_0)]" : "opacity-0 scale-110 [clip-path:inset(0_0_0_100%)]"}`}
-                  />
-                ))}
-              </div>
-              <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[var(--hero-overlay)] via-transparent to-transparent" />
-              <div className="absolute bottom-6 left-6 right-6 flex items-end justify-between">
-                <p className="font-display text-2xl text-white">Rooms with a point of view</p>
-                <p className="eyebrow text-cream">
-                  {String(cardSlides.length > 0 ? safeCardIndex + 1 : 0).padStart(2, "0")} /{" "}
-                  {String(cardSlides.length).padStart(2, "0")}
-                </p>
-              </div>
+          <div className={styles["copy"]}>
+            <span className={styles["counter"]}>0{index + 1} / 03</span>
+            <h1 className={index === 0 ? styles["heading"] : "sr-only"}>
+              An extraordinary
+              <br />
+              arrival.
+            </h1>
+            {index !== 0 && (
+              <h2 className={styles["heading"]}>
+                {index === 1 ? (
+                  <>
+                    Step into
+                    <br />
+                    the experience.
+                  </>
+                ) : (
+                  <>
+                    A stay to
+                    <br />
+                    remember.
+                  </>
+                )}
+              </h2>
+            )}
+            <p className={styles["description"]}>{active.description}</p>
+            <div className={styles["actions"]}>
+              <button
+                type="button"
+                className={styles["primary"]}
+                onClick={() => (index === 2 ? onBook() : goTo(index + 1))}
+              >
+                {active.action} <ArrowRight size={19} aria-hidden="true" />
+              </button>
+              <button type="button" className={styles["textButton"]} onClick={skipToBooking}>
+                Check availability
+              </button>
             </div>
           </div>
+          <nav className={styles["steps"]} aria-label="Walkthrough scenes">
+            {scenes.map((item, i) => (
+              <button
+                key={item.label}
+                type="button"
+                aria-current={index === i ? "step" : undefined}
+                onClick={() => goTo(i)}
+              >
+                <span>0{i + 1}</span> {item.label}
+              </button>
+            ))}
+          </nav>
+          <div className={styles["bottom"]}>
+            <span>
+              <ArrowDown size={14} aria-hidden="true" /> Scroll to explore
+            </span>
+            <span>{active.photoLabel} · Hotel PNS Nakshatra</span>
+          </div>
         </div>
-
-        <div data-hero-fade className="mt-8">
+      </section>
+      <div ref={booking} id="home-booking" className={styles["booking"]}>
+        <div className="mx-auto max-w-[1440px] px-5 py-8 lg:px-10">
           <BookingWidget onBook={onBook} />
         </div>
       </div>
-    </section>
+    </div>
   );
 }

@@ -1,12 +1,15 @@
 export type PublicRoomRatePlan = {
   id: string;
   name: string;
+  bookingPolicy: string;
   mealPlan: string;
   basePrice: number | string;
   currency: string;
   taxPercent: number | string;
   checkInTime?: string;
   checkOutTime?: string;
+  validFrom?: string | null;
+  validTo?: string | null;
 };
 
 export type PublicRoomType = {
