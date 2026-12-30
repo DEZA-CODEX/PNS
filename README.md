@@ -166,7 +166,7 @@ Limits are configurable through
 Additional endpoints are `GET /convert/{batch_id}/status`,
 `GET /convert/{batch_id}/files/{file_id}`, `GET /convert/{batch_id}/download-all`, and
 `DELETE /convert/{batch_id}` for explicit cleanup. Download responses are generated from the
-temporary WebP bytes and never reconvert the originals. Railway service creation and Vercel
-environment-variable checks are documented in
-[docs/PNS_RAILWAY_DEPLOYMENT.md](./docs/PNS_RAILWAY_DEPLOYMENT.md)....?//
+temporary WebP bytes and never reconvert the originals. Docker deployment of Celery Worker, the
+converter worker, and Beat on the Instabox server is documented in
+[docs/INSTABOX_CELERY_DEPLOYMENT.md](./docs/INSTABOX_CELERY_DEPLOYMENT.md)
 

@@ -107,18 +107,12 @@ class Settings(BaseSettings):
     hotel_timezone: str = Field(
         default="Asia/Kolkata", validation_alias="PNS_HOTEL_TIMEZONE"
     )
-    smtp_host: str | None = Field(default=None, validation_alias="PNS_SMTP_HOST")
-    smtp_port: int = Field(default=587, validation_alias="PNS_SMTP_PORT", ge=1, le=65535)
-    smtp_username: str | None = Field(default=None, validation_alias="PNS_SMTP_USERNAME")
-    smtp_password: str | None = Field(default=None, validation_alias="PNS_SMTP_PASSWORD")
-    smtp_from_email: str | None = Field(default=None, validation_alias="PNS_SMTP_FROM_EMAIL")
-    smtp_from_name: str = Field(
-        default="Hotel PNS Nakshatra", validation_alias="PNS_SMTP_FROM_NAME"
+    resend_api_key: str | None = Field(default=None, validation_alias="RESEND_API_KEY")
+    resend_from_email: str = Field(
+        default="onboarding@resend.dev", validation_alias="PNS_RESEND_FROM_EMAIL"
     )
-    smtp_use_ssl: bool = Field(default=False, validation_alias="PNS_SMTP_USE_SSL")
-    smtp_starttls: bool = Field(default=True, validation_alias="PNS_SMTP_STARTTLS")
-    smtp_timeout_seconds: float = Field(
-        default=10.0, validation_alias="PNS_SMTP_TIMEOUT_SECONDS", gt=0, le=30
+    resend_from_name: str = Field(
+        default="Hotel PNS Nakshatra", validation_alias="PNS_RESEND_FROM_NAME"
     )
     reservation_email: str = Field(
         default="fo@hotelpnsnakshatra.com", validation_alias="PNS_RESERVATION_EMAIL"

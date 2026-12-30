@@ -1,8 +1,9 @@
 from __future__ import annotations
 
-import smtplib
-from email.message import EmailMessage
+from html import escape
 from typing import Any
+
+import resend
 
 from app.core.config import get_settings
 
@@ -86,35 +87,18 @@ def send_hotel_email(
     *, outbox_id: str, recipient: str, subject: str, email_type: str, payload: dict[str, Any]
 ) -> None:
     settings = get_settings()
-    if not settings.smtp_host or not settings.smtp_from_email:
-        raise RuntimeError("SMTP delivery is not configured.")
-    message = EmailMessage()
-    message["To"] = recipient
-    message["From"] = f"{settings.smtp_from_name} <{settings.smtp_from_email}>"
-    message["Subject"] = subject
-    message["Message-ID"] = f"<pns-hotel-{outbox_id}@{settings.smtp_from_email.split('@')[-1]}>"
-    message.set_content(render_email(email_type, payload))
+    if not settings.resend_api_key:
+        raise RuntimeError("Resend email delivery is not configured.")
 
-    if settings.smtp_use_ssl:
-        with smtplib.SMTP_SSL(
-            settings.smtp_host,
-            settings.smtp_port,
-            timeout=settings.smtp_timeout_seconds,
-        ) as client:
-            if settings.smtp_username:
-                client.login(settings.smtp_username, settings.smtp_password or "")
-            client.send_message(message)
-        return
-
-    with smtplib.SMTP(
-        settings.smtp_host,
-        settings.smtp_port,
-        timeout=settings.smtp_timeout_seconds,
-    ) as client:
-        client.ehlo()
-        if settings.smtp_starttls:
-            client.starttls()
-            client.ehlo()
-        if settings.smtp_username:
-            client.login(settings.smtp_username, settings.smtp_password or "")
-        client.send_message(message)
+    resend.api_key = settings.resend_api_key
+    body = render_email(email_type, payload)
+    resend.Emails.send(
+        {
+            "from": f"{settings.resend_from_name} <{settings.resend_from_email}>",
+            "to": recipient,
+            "subject": subject,
+            "text": body,
+            "html": f"<pre>{escape(body)}</pre>",
+            "headers": {"X-PNS-Outbox-ID": outbox_id},
+        }
+    )

@@ -137,7 +137,7 @@ def expire_hotel_booking_holds(self: Any) -> dict[str, int]:
     retry_backoff_max=60,
 )
 def dispatch_hotel_email_outbox(self: Any) -> dict[str, int]:
-    # Claim jobs in a short transaction, then perform SMTP outside the transaction.
+    # Claim jobs in a short transaction, then send them outside the transaction.
     with get_worker_engine().begin() as connection:
         connection.execute(text("""
             UPDATE public.pns_booking_email_outbox

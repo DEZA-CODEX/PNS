@@ -1,0 +1,49 @@
+x-pns-celery: &pns-celery
+  image: pns-celery:local
+  build:
+    context: ./backend
+    dockerfile: Dockerfile.celery
+  env_file:
+    - ./backend/.env
+  environment:
+    APP_ENV: production
+  init: true
+  restart: unless-stopped
+
+services:
+  pns-celery-worker:
+    <<: *pns-celery
+    command:
+      - celery
+      - -A
+      - app.celery_app:celery_app
+      - worker
+      - --loglevel=INFO
+      - --queues=pns-default,pns-maintenance
+
+  pns-converter-worker:
+    <<: *pns-celery
+    command:
+      - celery
+      - -A
+      - app.celery_app:celery_app
+      - worker
+      - --loglevel=INFO
+      - --queues=pns-converter
+      - --concurrency=1
+      - --prefetch-multiplier=1
+
+  pns-celery-beat:
+    <<: *pns-celery
+    command:
+      - celery
+      - -A
+      - app.celery_app:celery_app
+      - beat
+      - --loglevel=INFO
+      - --schedule=/var/lib/pns/celerybeat-schedule
+    volumes:
+      - pns-celerybeat-schedule:/var/lib/pns
+
+volumes:
+  pns-celerybeat-schedule:

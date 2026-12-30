@@ -33,13 +33,10 @@ out
 *.sw?
 .env
 .env*
+!**/.env.example
 .vercel
 /.txt
 backend/.txt
-
-.railway/node_modules/
-
-
 
 #python
 *.venv

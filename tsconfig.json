@@ -40,5 +40,5 @@
     "**/*.ts",
     "**/*.tsx"
   ],
-  "exclude": ["node_modules", ".railway"]
+  "exclude": ["node_modules"]
 }

@@ -125,13 +125,13 @@ code, then sends `POST /api/v1/hotel/public/bookings`. That booking is confirmed
 transaction. No payment provider is called. The admin customer views require `customers.read` or
 `customers.manage`; the migration grants both permissions to the built-in Super Admin group.
 
-Booking confirmation and hotel notification emails are written to the outbox in the booking
-transaction. The Celery maintenance task claims and retries those messages. Configure the backend
-environment with `PNS_SMTP_HOST`, `PNS_SMTP_PORT`, `PNS_SMTP_FROM_EMAIL`, and, when required,
-`PNS_SMTP_USERNAME` / `PNS_SMTP_PASSWORD`. `PNS_SMTP_USE_SSL` selects implicit TLS;
-`PNS_SMTP_STARTTLS` defaults to true. `PNS_RESERVATION_EMAIL` selects the hotel's notification
-address and defaults to `fo@hotelpnsnakshatra.com`. Without SMTP settings, outbox entries remain
-retryable and no email is reported as sent.
+Booking verification, confirmation, and hotel notification emails are written to the outbox. The
+Celery maintenance task sends and retries them through Resend. Configure `RESEND_API_KEY`,
+`PNS_RESEND_FROM_EMAIL`, and optionally `PNS_RESEND_FROM_NAME` on the Celery worker. Resend's
+`onboarding@resend.dev` sender is for testing and only allows sending to the account's verified
+recipient; verify your own domain in Resend before sending to guests. `PNS_RESERVATION_EMAIL`
+selects the hotel's notification address and defaults to `fo@hotelpnsnakshatra.com`. Without a
+Resend API key, outbox entries remain retryable and no email is reported as sent.
 
 The room operations area includes a physical-room calendar for reservations, active blocks,
 out-of-service rooms, and housekeeping state. Booking confirmation shows the allocated rooms,

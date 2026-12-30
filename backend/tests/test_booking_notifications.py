@@ -103,9 +103,9 @@ def test_email_outbox_records_delivery_failure_for_retry(monkeypatch: pytest.Mon
     assert retry_update == {"id": "outbox-1", "status": "pending", "error": "RuntimeError"}
 
 
-def test_email_sender_reports_missing_smtp_configuration(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_email_sender_reports_missing_resend_configuration(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(email_delivery, "get_settings", lambda: Settings(_env_file=None))
-    with pytest.raises(RuntimeError, match="SMTP delivery is not configured"):
+    with pytest.raises(RuntimeError, match="Resend email delivery is not configured"):
         email_delivery.send_hotel_email(
             outbox_id="outbox-1",
             recipient="guest@example.com",
@@ -113,6 +113,52 @@ def test_email_sender_reports_missing_smtp_configuration(monkeypatch: pytest.Mon
             email_type="booking_confirmation",
             payload={},
         )
+
+
+def test_email_sender_delivers_email_through_resend(monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = Settings(
+        _env_file=None,
+        resend_api_key="re_test_key",
+        resend_from_email="onboarding@resend.dev",
+    )
+    monkeypatch.setattr(email_delivery, "get_settings", lambda: settings)
+    monkeypatch.setattr(email_delivery.resend, "api_key", None)
+    requests: list[dict[str, str]] = []
+    monkeypatch.setattr(
+        email_delivery.resend.Emails,
+        "send",
+        lambda request: requests.append(request),
+    )
+
+    email_delivery.send_hotel_email(
+        outbox_id="outbox-1",
+        recipient="guest@example.com",
+        subject="Verify your email",
+        email_type="customer_verification",
+        payload={"customerName": "<Guest>", "verificationCode": "123456"},
+    )
+
+    assert email_delivery.resend.api_key == "re_test_key"
+    assert requests == [
+        {
+            "from": "Hotel PNS Nakshatra <onboarding@resend.dev>",
+            "to": "guest@example.com",
+            "subject": "Verify your email",
+            "text": (
+                "Hello <Guest>,\n\n"
+                "Your email verification code is 123456.\n"
+                "It expires in 10 minutes.\n\n"
+                "If you did not request this, you can ignore this email."
+            ),
+            "html": (
+                "<pre>Hello &lt;Guest&gt;,\n\n"
+                "Your email verification code is 123456.\n"
+                "It expires in 10 minutes.\n\n"
+                "If you did not request this, you can ignore this email.</pre>"
+            ),
+            "headers": {"X-PNS-Outbox-ID": "outbox-1"},
+        }
+    ]
 
 
 def test_email_outbox_marks_provider_accepted_message_sent_and_removes_otp(

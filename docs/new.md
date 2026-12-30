@@ -1,7 +1,7 @@
 # MASTER IMPLEMENTATION PROMPT — PNS HOTEL
-## Original Background Processing Brief (Render instructions superseded)
+## Original Background Processing Brief (deployment instructions superseded)
 
-> This document preserves the original implementation brief. Its Render-specific deployment instructions are obsolete. Use [PNS_RAILWAY_DEPLOYMENT.md](./PNS_RAILWAY_DEPLOYMENT.md) for the current Railway worker and Beat setup. `render.yaml` is retained as a legacy configuration and must not be deployed alongside Railway.
+> This document preserves the original implementation brief. Its hosted-worker deployment instructions are obsolete. Use [INSTABOX_CELERY_DEPLOYMENT.md](./INSTABOX_CELERY_DEPLOYMENT.md) for the current Docker worker, converter, and Beat setup.
 
 ## Complete Background Processing, Redis Caching, Celery, Supabase PostgreSQL Optimization & Render Deployment
 
@@ -28,8 +28,8 @@ The application currently uses:
 | Database | Supabase PostgreSQL | Supabase |
 | File Storage | Supabase Storage | Supabase |
 | Redis | Upstash Redis | Upstash |
-| Background Worker | Celery | Railway |
-| Task Scheduler | Celery Beat | Railway |
+| Background Worker | Celery | Instabox server (Docker) |
+| Task Scheduler | Celery Beat | Instabox server (Docker) |
 | Database Optimization | PostgreSQL Indexes | Supabase PostgreSQL |
 | Precomputed Data | PostgreSQL Materialized Views | Supabase PostgreSQL |
 | Source Control | Existing Git repository | GitHub |
@@ -1075,7 +1075,7 @@ Create or update:
 
 `docs/PNS_DATABASE_OPTIMIZATION.md`
 
-`docs/PNS_RAILWAY_DEPLOYMENT.md`
+`docs/INSTABOX_CELERY_DEPLOYMENT.md`
 
 Document:
 

@@ -1,6 +1,6 @@
 # PNS Nakshatra project audit
 
-Audit basis: checked-in source, configuration, and Supabase migration files in this repository. No production database was queried or modified. The local `.env` files were not read or disclosed; consequently, live database tables, Vercel/Railway environment values, and deployed service state cannot be verified from this audit.
+Audit basis: checked-in source, configuration, and Supabase migration files in this repository. No production database was queried or modified. The local `.env` files were not read or disclosed; consequently, live database tables, deployment environment values, and deployed service state cannot be verified from this audit.
 
 ## Project structure
 
@@ -9,7 +9,7 @@ Audit basis: checked-in source, configuration, and Supabase migration files in t
 - `backend/app/`: FastAPI application, `/api/v1` routers, core configuration/database/security, repositories, services, and Celery tasks.
 - `backend/tests/`: pytest API, converter, and background-job coverage.
 - `supabase/migrations/`: the existing ordered SQL migration system.
-- `deploy/`, `.railway/`, `render.yaml`, `vercel.json`: deployment and service configuration.
+- `deploy/`, `compose.celery.yaml`, `backend/Dockerfile.celery`, `vercel.json`: deployment and service configuration.
 - `docs/`: existing backend, image, Redis, and deployment documentation.
 
 ## Existing architecture
@@ -30,7 +30,7 @@ Audit basis: checked-in source, configuration, and Supabase migration files in t
 - Existing routes cover admin/auth, users/groups, images, content, room image listing, banquet content, contact, jobs, diagnostics, and conversion. The room endpoint currently returns a static category list; the banquet endpoint returns a static hall list.
 - Existing service/repository separation, Pydantic schemas, request IDs, structured error handling, rate limiting, Redis cache, and image storage are in place.
 - Celery uses a separate synchronous SQLAlchemy/psycopg connection; prepared statements are disabled for the worker connection. Existing default, maintenance, and converter queues and beat schedules are configured.
-- The local `.venv` contains CPython 3.11 extension builds; checked-in Railway and legacy Render configuration specify Python 3.12.8. Production runtime was not independently inspected.
+- The local `.venv` contains CPython 3.11 extension builds; the Celery Docker image targets Python 3.12. Production runtime was not independently inspected.
 
 ### Authentication and authorization
 
@@ -50,7 +50,7 @@ Audit basis: checked-in source, configuration, and Supabase migration files in t
 ### Infrastructure and integrations
 
 - Next.js and FastAPI deployment configuration is present for Vercel. `NEXT_PUBLIC_API_BASE_URL` is used by the browser API client.
-- `.railway/railway.ts` declares Celery worker, converter worker, and beat services. The same repository also retains a legacy Render worker/beat file; deployment documentation warns against running duplicate workers/beat.
+- `compose.celery.yaml` declares the Celery worker, converter worker, and Beat containers for deployment on the Instabox server. FastAPI remains independently deployed.
 - Supabase PostgreSQL is configured through backend settings (`DATABASE_URL`/`SUPABASE_DB_URL`); Supabase Storage configuration is present. Upstash Redis REST settings are used for cache/rate limiting, while Celery uses a Redis protocol broker URL.
 - Existing `public.background_jobs` is the outbox for its current image-cache job. Do not create a competing dispatcher.
 - The repository does not establish which deployment environment variables are set or whether production migrations/services are current.

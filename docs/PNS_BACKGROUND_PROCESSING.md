@@ -2,9 +2,9 @@
 
 ## Architecture and current task scope
 
-FastAPI and Celery use the same `backend/` Python application. FastAPI runs on Vercel; Railway runs Celery independently as a worker service and a separate, single Celery Beat service. Supabase PostgreSQL remains the source of truth. Upstash is used through its existing REST client for API cache reads/writes and a Redis-protocol URL for Celery.
+FastAPI and Celery use the same `backend/` Python application. FastAPI is deployed independently; Docker Compose runs the Celery worker, converter worker, and a single Beat service on the Instabox server. Supabase PostgreSQL remains the source of truth. Upstash is used through its existing REST client for API cache reads/writes and a Redis-protocol URL for Celery.
 
-The current verified background task is `cache.invalidate_images`. The application has managed-image data and image cache entries, but no booking, email, report, or other operational data models. Those tasks and materialized-view refreshes are intentionally not scheduled until the corresponding application workflows exist.
+The workers process background-job dispatch and cleanup, image conversion, hotel booking-hold expiry, and transactional hotel email delivery through Resend. Beat schedules these tasks using the existing Celery application.
 
 `public.background_jobs` is both the durable job record and dispatch outbox. The API commits the job before publishing to Redis. If publishing fails, the record remains `pending`; Beat retries pending dispatches. A stable task ID and idempotent cache deletion make duplicate delivery safe. Task status updates do not reopen terminal jobs. This is at-least-once delivery, not exactly-once execution.
 
@@ -51,16 +51,16 @@ Admin login remains synchronous: the frontend calls `/api/v1/admin/auth/login`, 
 
 ## Operations and troubleshooting
 
-- Check Railway worker and Beat logs for broker or PostgreSQL connectivity errors.
+- Check container status with `docker compose -f compose.celery.yaml ps` and worker/Beat logs with `docker compose -f compose.celery.yaml logs -f`.
 - For a durable job, correlate the API `background_job_created` / `background_job_published` log and its response `job.id` with the worker's `background_task_started` and `background_task_finished` events. For a broker-only probe, an admin with `jobs.read` can invoke `POST /api/v1/admin/jobs/diagnostics/celery`; correlate the returned `taskId` with worker logs. The endpoint only confirms publication; a worker completion event confirms consumption and execution.
 - Task logs are JSON records with task/job IDs, type, queue, UTC start time, duration, retry count, final status, and a sanitized failure class. They do not include exception messages or credentials. Dispatcher summary events include eligible/published/failed counts and job IDs.
 - Confirm `CELERY_BROKER_URL` is a Redis-protocol endpoint; the REST URL/token are only for FastAPI's Upstash REST client.
 - Upstash documents native Redis TCP and `BRPOP` support ([command reference](https://upstash.com/docs/redis/commands/list/brpop)), but the complete Celery transport was not tested against this project's Upstash database. Verify the actual broker connection and queue delivery before relying on production dispatch.
-- Confirm the Railway service and Supabase project regions and the configured PostgreSQL endpoint. Keep the existing backend endpoint and SSL settings; do not silently substitute a pooler.
+- Confirm the Instabox server can reach the existing Supabase PostgreSQL endpoint and Redis broker. Keep the existing database endpoint and SSL settings; do not silently substitute a pooler.
 - `pending` jobs indicate that the database record is durable but broker dispatch has not succeeded. Beat retries the outbox at the configured interval.
 - `retrying` and `failed` records expose a sanitized error class, not exception messages, stack traces, credentials, or SQL.
 - Terminal jobs older than `PNS_BACKGROUND_JOB_RETENTION_DAYS` are removed by the daily cleanup task.
 - Dispatch runs every `PNS_CELERY_JOB_DISPATCH_INTERVAL_SECONDS` (default 30 seconds). Terminal cleanup runs daily at `PNS_CELERY_JOB_CLEANUP_HOUR` / `PNS_CELERY_JOB_CLEANUP_MINUTE` UTC (defaults 03:15).
-- The checked-in Railway configuration sets dispatch to 30 seconds, routes maintenance tasks to `pns-maintenance`, runs one Beat replica, and mounts its schedule at `/data/celerybeat-schedule`. The worker listens to both configured queues. Confirm these remain the active deployment settings.
+- The checked-in Compose configuration runs one main worker for `pns-default` and `pns-maintenance`, one isolated converter worker for `pns-converter`, and one Beat process. Beat's schedule is persisted in a named Docker volume. Run only one Beat instance.
 
-No email, image transformation, or report task is configured because no matching workflow currently exists. Image uploads continue using the existing request flow and local image directory.
+For deployment commands, required environment variables, and safe migration from an existing worker host, see [the Instabox Docker deployment guide](./INSTABOX_CELERY_DEPLOYMENT.md).

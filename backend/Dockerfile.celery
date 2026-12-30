@@ -1,0 +1,19 @@
+FROM python:3.12-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+WORKDIR /app
+
+COPY requirements.txt .
+RUN python -m pip install --no-cache-dir -r requirements.txt
+
+COPY . .
+RUN groupadd --system --gid 10001 pns \
+    && useradd --system --uid 10001 --gid pns --home-dir /home/pns --create-home pns \
+    && mkdir -p /var/lib/pns \
+    && chown -R pns:pns /app /home/pns /var/lib/pns
+
+USER pns
+
+CMD ["celery", "-A", "app.celery_app:celery_app", "worker", "--loglevel=INFO", "--queues=pns-default,pns-maintenance"]

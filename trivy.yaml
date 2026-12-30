@@ -10,7 +10,6 @@ scan:
     - .next
     - backend/.venv
     - .git
-    - .railway/node_modules
 
 vulnerability:
   type:
